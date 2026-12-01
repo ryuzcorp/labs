@@ -1,0 +1,73 @@
+{
+  "name": "areia",
+  "version": "0.1.0",
+  "description": "TypeScript framework for making videos with code",
+  "license": "MIT",
+  "author": "Ryuz <ryuzer@proton.me>",
+  "repository": {
+    "type": "git+https://github.com/ryuzcorp/labs.git",
+    "directory": "areia"
+  },
+  "type": "module",
+  "bin": {
+    "areia": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "src/preview",
+    "src/stylex.css",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./dom": {
+      "types": "./dist/dom/index.d.mts",
+      "import": "./dist/dom/index.mjs"
+    },
+    "./dom/jsx-runtime": {
+      "types": "./dist/dom/jsx-runtime.d.mts",
+      "import": "./dist/dom/jsx-runtime.mjs"
+    },
+    "./dom/jsx-dev-runtime": {
+      "types": "./dist/dom/jsx-dev-runtime.d.mts",
+      "import": "./dist/dom/jsx-dev-runtime.mjs"
+    },
+    "./render": {
+      "types": "./dist/render/index.d.mts",
+      "import": "./dist/render/index.mjs"
+    },
+    "./alchemy": {
+      "types": "./dist/alchemy/index.d.mts",
+      "import": "./dist/alchemy/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test",
+    "example": "bun src/cli.ts dev examples/release/release.view.tsx --props examples/release/release.json"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@alchemy.run/domain": "2.0.0-beta.87",
+    "@stylexjs/stylex": "0.19.2",
+    "@stylexjs/unplugin": "0.19.2",
+    "alchemy": "2.0.0-beta.87",
+    "effect": "4.1.7",
+    "playwright": "1.65.1",
+    "vite": "8.4.0"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@types/bun": "^1.4.4",
+    "@types/node": "26.6.11",
+    "tsdown": "^0.23.3",
+    "typescript": "7.0.2"
+  }
+}

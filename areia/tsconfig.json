@@ -1,0 +1,33 @@
+{
+  "include": ["src/**/*", "examples/**/*", "test/**/*"],
+  "exclude": ["dist", "node_modules"],
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedSideEffectImports": true,
+    "types": ["@types/bun", "@types/node"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "areia/dom",
+    "paths": {
+      "areia": ["./src/index.ts"],
+      "areia/dom": ["./src/dom/index.ts"],
+      "areia/dom/jsx-runtime": ["./src/dom/jsx-runtime.ts"],
+      "areia/dom/jsx-dev-runtime": ["./src/dom/jsx-dev-runtime.ts"],
+      "areia/render": ["./src/render/index.ts"],
+      "areia/alchemy": ["./src/alchemy/index.ts"]
+    }
+  }
+}
