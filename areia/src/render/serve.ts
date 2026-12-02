@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
 import type { Scope } from "effect/Scope";
-import type { RenderManifestV2 } from "./manifest.ts";
+import type { RenderManifestV3 } from "./manifest.ts";
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html",
@@ -35,7 +35,7 @@ interface StartedServer {
  */
 export function serveBundle(
   directory: string,
-  manifest: RenderManifestV2,
+  manifest: RenderManifestV3,
 ): Effect.Effect<string, never, Scope> {
   const listed = new Set<string>(manifest.files.map((file) => file.path));
   const start = Effect.promise((): Promise<StartedServer> => {

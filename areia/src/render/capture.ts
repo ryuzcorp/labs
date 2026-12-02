@@ -7,7 +7,7 @@ import { CaptureFailed } from "./errors.ts";
 import { ManifestInvalid } from "./errors.ts";
 import { serveBundle } from "./serve.ts";
 import { verifyManifest } from "./manifest.ts";
-import type { RenderManifestV2 } from "./manifest.ts";
+import type { RenderManifestV3 } from "./manifest.ts";
 
 export interface CaptureFramesInput {
   readonly manifestPath: string;
@@ -32,7 +32,7 @@ interface AreiaWindow {
 }
 
 function captureInto(
-  manifest: RenderManifestV2,
+  manifest: RenderManifestV3,
   directory: string,
   frames: readonly number[],
   outDir: string,
@@ -56,7 +56,7 @@ function captureInto(
           Effect.tryPromise({
             try: () =>
               browser.newContext({
-                viewport: { width: manifest.scene.width, height: manifest.scene.height },
+                viewport: { width: manifest.timeline.width, height: manifest.timeline.height },
                 deviceScaleFactor: 1,
                 locale: "en-US",
                 timezoneId: "UTC",
@@ -107,11 +107,11 @@ function captureInto(
           }
           const expected = manifest.checksums[frame];
           if (expected === undefined) {
-            return yield* new CaptureFailed({ message: `frame ${frame} is outside scene.duration ${manifest.scene.duration}` });
+            return yield* new CaptureFailed({ message: `frame ${frame} is outside timeline.duration ${manifest.timeline.duration}` });
           }
           if (hash !== expected) {
             return yield* new CaptureFailed({
-              message: `state hash mismatch at frame ${frame}: expected ${expected}, got ${hash}`,
+              message: `sample hash mismatch at frame ${frame}: expected ${expected}, got ${hash}`,
             });
           }
           const path = join(outDir, `frame-${String(frame).padStart(4, "0")}.png`);

@@ -86,25 +86,25 @@ class Sfc32Rng implements StatefulRng {
 
 export const createRng = (seed: string): StatefulRng => new Sfc32Rng(seed)
 
-export interface StepContext<Model, Props, Prepared> {
+export interface StepContext<TimelineState, Params, Prepared> {
   readonly frame: number
   readonly rng: Rng
-  readonly props: Props
+  readonly params: Params
   readonly prepared: Prepared
-  readonly model: Model
-  readonly tracks: Record<string, number>
+  readonly state: TimelineState
+  readonly keyframes: Record<string, number>
 }
 
-export interface SimulationSpec<State = unknown, Model = unknown, Props = unknown, Prepared = unknown> {
+export interface GeneratorSpec<State = unknown, TimelineState = unknown, Params = unknown, Prepared = unknown> {
   readonly state: Schema.Codec<State>
   readonly seed: string
-  readonly init: (ctx: { readonly props: Props; readonly prepared: Prepared }) => State
-  step(state: State, ctx: StepContext<Model, Props, Prepared>): State
+  readonly init: (ctx: { readonly params: Params; readonly prepared: Prepared }) => State
+  step(state: State, ctx: StepContext<TimelineState, Params, Prepared>): State
   readonly checkpointEvery?: number | undefined
 }
 
-export const make = <State, Model = unknown, Props = unknown, Prepared = unknown>(
-  spec: SimulationSpec<State, Model, Props, Prepared>,
-): SimulationSpec<State, Model, Props, Prepared> => spec
+export const make = <State, TimelineState = unknown, Params = unknown, Prepared = unknown>(
+  spec: GeneratorSpec<State, TimelineState, Params, Prepared>,
+): GeneratorSpec<State, TimelineState, Params, Prepared> => spec
 
-export const Simulation = { make }
+export const Generator = { make }

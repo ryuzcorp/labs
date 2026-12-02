@@ -1,42 +1,42 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
-import { Cue, Simulation, Track, Video } from "../src/index.ts"
+import { Generator, Marker, Video } from "../src/index.ts"
 import { Prepare } from "../src/index.ts"
-import { Scene } from "../src/dom/index.ts"
+import { Timeline } from "../src/dom/index.ts"
 import { jsx } from "../src/dom/jsx-runtime.ts"
 import {
-  CueOutOfRange,
   FrameOutOfRange,
+  MarkerOutOfRange,
   InputInvalid,
-  PropsInvalid,
-  SceneInvalid,
+  KeyframesInvalid,
+  ParamsInvalid,
+  TimelineInvalid,
 } from "../src/errors.ts"
-
-const ReleaseCue = Cue.TaggedEnum({
+const ReleaseMarker = Marker.TaggedEnum({
   LabelShown: {},
   Pulsed: { strength: Schema.Number },
 })
 
-const Release = Scene.define({
+const Release = Timeline.define({
   name: "Release",
-  size: { width: 1920, height: 1080 },
-  fps: 30,
+  resolution: { width: 1920, height: 1080 },
+  frameRate: 30,
   duration: 120,
-  props: Schema.Struct({ product: Schema.String, headline: Schema.String }),
-  model: Schema.Struct({ label: Schema.Boolean, pulse: Schema.Number }),
-  cue: ReleaseCue,
-  tracks: { entrance: Track.keyframes([{ frame: 0, value: 0 }, { frame: 18, value: 1, ease: "outCubic" }]) },
+  params: Schema.Struct({ product: Schema.String, headline: Schema.String }),
+  state: Schema.Struct({ label: Schema.Boolean, pulse: Schema.Number }),
+  markers: ReleaseMarker,
+  keyframes: { entrance: [{ frame: 0, value: 0 }, { frame: 18, value: 1, ease: "easeOut" }] },
 }).make({
   init: () => ({ label: false, pulse: 0 }),
-  script: () => [Cue.at(24, ReleaseCue.LabelShown())],
-  rules: [Cue.after(ReleaseCue.LabelShown, 12, () => ReleaseCue.Pulsed({ strength: 1 }))],
+  markers: () => [Marker.at(24, ReleaseMarker.LabelShown())],
+  rules: [Marker.after(ReleaseMarker.LabelShown, 12, () => ReleaseMarker.Pulsed({ strength: 1 }))],
   evolve: {
     LabelShown: ($) => $.evolve({ label: true }),
     Pulsed: ($, { strength }) => $.evolve({ pulse: strength }),
   },
-  derive: ({ tracks }) => ({ opacity: tracks.entrance, offsetY: (1 - tracks.entrance) * 32 }),
-  simulations: {
-    drift: Simulation.make({
+  derive: ({ keyframes }) => ({ opacity: keyframes.entrance, offsetY: (1 - keyframes.entrance) * 32 }),
+  generators: {
+    drift: Generator.make({
       state: Schema.Struct({ x: Schema.Number }),
       seed: "drift",
       init: () => ({ x: 0 }),
@@ -44,11 +44,11 @@ const Release = Scene.define({
       checkpointEvery: 7,
     }),
   },
-  view: ({ props }) => jsx("section", { children: props.product }),
+  view: ({ params }) => jsx("section", { children: params.product }),
 })
 
-const props = { product: "Areia", headline: "Ships today" }
-const prepareRelease = () => Effect.runPromise(Video.prepare(Release, props))
+const params = { product: "Areia", headline: "Ships today" }
+const prepareRelease = () => Effect.runPromise(Video.prepare(Release, params))
 
 const failedWith = async <E>(effect: Effect.Effect<unknown, E>): Promise<E> => {
   try {
@@ -61,57 +61,98 @@ const failedWith = async <E>(effect: Effect.Effect<unknown, E>): Promise<E> => {
 
 const stateAt = async (frame: number) => {
   const snapshot = await prepareRelease()
-  const state = Video.frameAt(snapshot, frame)
-  if (state instanceof FrameOutOfRange) throw new Error(`frame ${frame} out of range`)
-  return { snapshot, state }
+  const sample = Video.frameAt(snapshot, frame)
+  if (sample instanceof FrameOutOfRange) throw new Error(`frame ${frame} out of range`)
+  return { snapshot, sample }
 }
 
-describe("Video release scene", () => {
+describe("Video release timeline", () => {
   test("frame 9 matches the derived spec values", async () => {
-    const { state } = await stateAt(9)
-    expect(state.frame).toBe(9)
-    expect(state.time).toBe(9 / 30)
-    expect(state.derived).toEqual({ opacity: 0.875, offsetY: 4 })
-    expect(state.tracks["entrance"]).toBe(0.875)
-    expect(state.cues).toEqual([])
+    const { sample } = await stateAt(9)
+    expect(sample.frame).toBe(9)
+    expect(sample.time).toBe(9 / 30)
+    expect(sample.timecode).toBe("00:00:00:09")
+    expect(sample.derived).toEqual({ opacity: 0.875, offsetY: 4 })
+    expect(sample.keyframes["entrance"]).toBe(0.875)
+    expect(sample.markers).toEqual([])
+  })
+
+  test("timecode formats hours, minutes, seconds and frames", async () => {
+    const snapshot = await prepareRelease()
+    const at = (frame: number) => {
+      const sample = Video.frameAt(snapshot, frame)
+      if (sample instanceof FrameOutOfRange) throw new Error(`frame ${frame} out of range`)
+      return sample.timecode
+    }
+    expect(at(0)).toBe("00:00:00:00")
+    expect(at(45)).toBe("00:00:01:15")
+    const wide = Timeline.define({
+      name: "Wide",
+      resolution: { width: 2, height: 2 },
+      frameRate: 30,
+      duration: 3600 * 30 + 1,
+      params: Schema.Struct({}),
+      state: Schema.Struct({}),
+      markers: ReleaseMarker,
+    }).make({
+      init: () => ({}),
+      view: () => null,
+    })
+    const wideSnapshot = await Effect.runPromise(Video.prepare(wide, {}))
+    const end = Video.frameAt(wideSnapshot, 3600 * 30)
+    if (end instanceof FrameOutOfRange) throw new Error("expected frame")
+    expect(end.timecode).toBe("01:00:00:00")
   })
 
   test("label flips on at frame 24", async () => {
     const before = await stateAt(23)
-    expect(before.state.model).toEqual({ label: false, pulse: 0 })
+    expect(before.sample.state).toEqual({ label: false, pulse: 0 })
     const at = await stateAt(24)
-    expect(at.state.model).toEqual({ label: true, pulse: 0 })
-    expect(at.state.cues.map((cue) => cue._tag)).toEqual(["LabelShown"])
+    expect(at.sample.state).toEqual({ label: true, pulse: 0 })
+    expect(at.sample.markers.map((marker) => marker._tag)).toEqual(["LabelShown"])
   })
 
   test("Pulsed rule fires at frame 36", async () => {
-    const { state } = await stateAt(36)
-    expect(state.model).toEqual({ label: true, pulse: 1 })
-    expect(state.cues.map((cue) => cue._tag)).toEqual(["Pulsed"])
+    const { sample } = await stateAt(36)
+    expect(sample.state).toEqual({ label: true, pulse: 1 })
+    expect(sample.markers.map((marker) => marker._tag)).toEqual(["Pulsed"])
     const earlier = await stateAt(35)
-    expect(earlier.state.model).toEqual({ label: true, pulse: 0 })
+    expect(earlier.sample.state).toEqual({ label: true, pulse: 0 })
   })
 
-  test("render returns the view node and empty children", async () => {
+  test("render returns the view node and empty clips", async () => {
     const snapshot = await prepareRelease()
     const rendered = Video.render(snapshot, 9)
     if (rendered instanceof FrameOutOfRange) throw new Error("expected render success")
     expect(rendered.node).toEqual(jsx("section", { children: "Areia" }))
-    expect(rendered.children).toEqual([])
-    expect(rendered.state.hash).toBe(rendered.state.hash)
+    expect(rendered.clips).toEqual([])
+    expect(rendered.sample.hash).toBe(rendered.sample.hash)
   })
 
-  test("inspectAt reports tracks, timeline and children", async () => {
+  test("inspectAt reports keyframes, markerIndex and clips", async () => {
     const snapshot = await prepareRelease()
     const inspection = Video.inspectAt(snapshot, 9)
     if (inspection instanceof FrameOutOfRange) throw new Error("expected inspection")
-    expect(inspection.trackDetails["entrance"]).toMatchObject({ value: 0.875, easing: "outCubic" })
-    const fired = inspection.timeline.filter((entry) => entry.fired)
+    expect(inspection.keyframeDetails["entrance"]).toMatchObject({ value: 0.875, easing: "easeOut" })
+    const fired = inspection.markerIndex.filter((entry) => entry.fired)
     expect(fired).toEqual([])
     const atLabel = Video.inspectAt(snapshot, 24)
     if (atLabel instanceof FrameOutOfRange) throw new Error("expected inspection")
-    expect(atLabel.timeline.filter((entry) => entry.fired).map((entry) => entry.frame)).toEqual([24])
-    expect(atLabel.children).toEqual([])
+    expect(atLabel.markerIndex.filter((entry) => entry.fired).map((entry) => entry.frame)).toEqual([24])
+    expect(atLabel.clips).toEqual([])
+  })
+
+  test("markerIndex records placed and rule sources", async () => {
+    const snapshot = await prepareRelease()
+    expect(snapshot.markers).toMatchObject([
+      { frame: 24, source: "placed" },
+      { frame: 36, source: "rule" },
+    ])
+    const inspection = Video.inspectAt(snapshot, 36)
+    if (inspection instanceof FrameOutOfRange) throw new Error("expected inspection")
+    const pulsed = inspection.markerIndex.find((entry) => entry.frame === 36)
+    expect(pulsed).toMatchObject({ source: "rule", fired: true })
+    expect(inspection.markerIndex.filter((entry) => entry.fired).map((entry) => entry.frame)).toEqual([24, 36])
   })
 
   test("checksums cover every frame with stable hashes", async () => {
@@ -130,21 +171,28 @@ describe("Video release scene", () => {
     const sequential = Video.checksums(snapshot)
     const order = [100, 3, 57, 0, 119, 24, 88, 36, 11, 60]
     const revisited = order.map((frame) => {
-      const state = Video.frameAt(snapshot, frame)
-      if (state instanceof FrameOutOfRange) throw new Error("unexpected range error")
-      return state.hash
+      const sample = Video.frameAt(snapshot, frame)
+      if (sample instanceof FrameOutOfRange) throw new Error("unexpected range error")
+      return sample.hash
     })
     for (let i = 0; i < order.length; i++) {
       expect(revisited[i]).toBe(sequential[order[i]!])
     }
   })
 
-  test("simulation state is deterministic and numeric", async () => {
-    const first = await stateAt(15)
-    const second = await stateAt(15)
-    expect(second.state.simulations).toEqual(first.state.simulations)
-    const walk = first.state.simulations["drift"]
-    expect(typeof (walk as { x: unknown }).x).toBe("number")
+  test("non-increasing keyframes fail at define with KeyframesInvalid", () => {
+    expect(() =>
+      Timeline.define({
+        name: "Bad",
+        resolution: { width: 2, height: 2 },
+        frameRate: 1,
+        duration: 4,
+        params: Schema.Struct({}),
+        state: Schema.Struct({}),
+        markers: ReleaseMarker,
+        keyframes: { entrance: [{ frame: 10, value: 0 }, { frame: 5, value: 1 }] },
+      }),
+    ).toThrow(KeyframesInvalid)
   })
 
   test("hash is stable across key order", () => {
@@ -155,79 +203,92 @@ describe("Video release scene", () => {
     const snapshot = await prepareRelease()
     for (const frame of [-1, 1.5, 120, Number.NaN]) {
       const at = Video.frameAt(snapshot, frame)
-      expect(at).toBeInstanceOf(FrameOutOfRange)
-      expect((at as FrameOutOfRange).duration).toBe(120)
+      if (!(at instanceof FrameOutOfRange)) throw new Error(`frame ${frame} should be out of range`)
+      expect(at.duration).toBe(120)
       expect(Video.render(snapshot, frame)).toBeInstanceOf(FrameOutOfRange)
       expect(Video.inspectAt(snapshot, frame)).toBeInstanceOf(FrameOutOfRange)
     }
   })
 
-  test("invalid props fail with PropsInvalid", async () => {
+  test("invalid params fail with ParamsInvalid", async () => {
     const error = await failedWith(Video.prepare(Release, { product: "Areia" }))
-    expect(error).toBeInstanceOf(PropsInvalid)
+    expect(error).toBeInstanceOf(ParamsInvalid)
   })
 
-  test("script cue at duration fails with CueOutOfRange", async () => {
-    const Bad = Scene.define({
+  test("non-increasing keyframes fail at define with KeyframesInvalid", () => {
+    const { KeyframesInvalid } = require("../src/errors.ts") as typeof import("../src/errors.ts")
+    expect(() =>
+      Timeline.define({
+        name: "Bad",
+        resolution: { width: 2, height: 2 },
+        frameRate: 1,
+        duration: 4,
+        params: Schema.Struct({}),
+        state: Schema.Struct({}),
+        markers: ReleaseMarker,
+        keyframes: { entrance: [{ frame: 10, value: 0 }, { frame: 5, value: 1 }] },
+      }),
+    ).toThrow(KeyframesInvalid)
+  })
+
+  test("placed marker at duration fails with MarkerOutOfRange", async () => {
+    const Bad = Timeline.define({
       name: "Bad",
-      size: { width: 2, height: 2 },
-      fps: 1,
+      resolution: { width: 2, height: 2 },
+      frameRate: 1,
       duration: 4,
-      props: Schema.Struct({}),
-      model: Schema.Struct({}),
-      cue: ReleaseCue,
-      tracks: {},
+      params: Schema.Struct({}),
+      state: Schema.Struct({}),
+      markers: ReleaseMarker,
     }).make({
       init: () => ({}),
-      script: () => [Cue.at(4, ReleaseCue.LabelShown())],
+      markers: () => [Marker.at(4, ReleaseMarker.LabelShown())],
       view: () => null,
     })
     const error = await failedWith(Video.prepare(Bad, {}))
-    expect(error).toBeInstanceOf(CueOutOfRange)
-    expect((error as CueOutOfRange).frame).toBe(4)
+    expect(error).toBeInstanceOf(MarkerOutOfRange)
+    expect((error as MarkerOutOfRange).frame).toBe(4)
   })
 
-  test("rule cues at or past the end are dropped", async () => {
-    const Late = Scene.define({
+  test("rule markers at or past the end are dropped", async () => {
+    const Late = Timeline.define({
       name: "Late",
-      size: { width: 2, height: 2 },
-      fps: 1,
+      resolution: { width: 2, height: 2 },
+      frameRate: 1,
       duration: 4,
-      props: Schema.Struct({}),
-      model: Schema.Struct({ pulse: Schema.Number }),
-      cue: ReleaseCue,
-      tracks: {},
+      params: Schema.Struct({}),
+      state: Schema.Struct({ pulse: Schema.Number }),
+      markers: ReleaseMarker,
     }).make({
       init: () => ({ pulse: 0 }),
-      script: () => [Cue.at(1, ReleaseCue.LabelShown())],
-      rules: [Cue.after(ReleaseCue.LabelShown, 200, () => ReleaseCue.Pulsed({ strength: 1 }))],
+      markers: () => [Marker.at(1, ReleaseMarker.LabelShown())],
+      rules: [Marker.after(ReleaseMarker.LabelShown, 200, () => ReleaseMarker.Pulsed({ strength: 1 }))],
       evolve: { Pulsed: ($) => $.evolve({ pulse: 1 }) },
       view: () => null,
     })
     const snapshot = await Effect.runPromise(Video.prepare(Late, {}))
-    expect(snapshot.timeline).toHaveLength(1)
+    expect(snapshot.markers).toHaveLength(1)
     const end = Video.frameAt(snapshot, 3)
     if (end instanceof FrameOutOfRange) throw new Error("expected frame")
-    expect(end.model).toEqual({ pulse: 0 })
+    expect(end.state).toEqual({ pulse: 0 })
   })
 
   test("rule delay 0 fails at make", () => {
     expect(() =>
-      Scene.define({
+      Timeline.define({
         name: "Zero",
-        size: { width: 2, height: 2 },
-        fps: 1,
+        resolution: { width: 2, height: 2 },
+        frameRate: 1,
         duration: 4,
-        props: Schema.Struct({}),
-        model: Schema.Struct({}),
-        cue: ReleaseCue,
-        tracks: {},
+        params: Schema.Struct({}),
+        state: Schema.Struct({}),
+        markers: ReleaseMarker,
       }).make({
         init: () => ({}),
-        rules: [Cue.after(ReleaseCue.LabelShown, 0, () => ReleaseCue.LabelShown())],
+        rules: [Marker.after(ReleaseMarker.LabelShown, 0, () => ReleaseMarker.LabelShown())],
         view: () => null,
       }),
-    ).toThrow(SceneInvalid)
+    ).toThrow(TimelineInvalid)
   })
 
   test("unknown evolve key fails at make", () => {
@@ -237,23 +298,22 @@ describe("Video release scene", () => {
       view: () => null,
     }
     expect(() =>
-      Scene.define({
+      Timeline.define({
         name: "Typo",
-        size: { width: 2, height: 2 },
-        fps: 1,
+        resolution: { width: 2, height: 2 },
+        frameRate: 1,
         duration: 4,
-        props: Schema.Struct({}),
-        model: Schema.Struct({}),
-        cue: ReleaseCue,
-        tracks: {},
+        params: Schema.Struct({}),
+        state: Schema.Struct({}),
+        markers: ReleaseMarker,
       }).make(typoHandlers as never),
-    ).toThrow(SceneInvalid)
+    ).toThrow(TimelineInvalid)
   })
 
-  test("restore replays encoded props without services", async () => {
+  test("restore replays encoded params without services", async () => {
     const snapshot = await prepareRelease()
     const restored = await Effect.runPromise(Video.restore(Release, snapshot.encoded))
-    expect(restored.props).toEqual(props)
+    expect(restored.params).toEqual(params)
     expect(Video.checksums(restored)).toEqual(Video.checksums(snapshot))
     const rendered = Video.render(restored, 9)
     if (rendered instanceof FrameOutOfRange) throw new Error("expected render")
@@ -266,38 +326,36 @@ describe("Video release scene", () => {
   })
 })
 
-const ChildCue = Cue.TaggedEnum({ Tick: {} })
+const ChildMarker = Marker.TaggedEnum({ Tick: {} })
 
-const Intro = Scene.define({
+const Intro = Timeline.define({
   name: "Intro",
-  size: { width: 1920, height: 1080 },
-  fps: 30,
+  resolution: { width: 1920, height: 1080 },
+  frameRate: 30,
   duration: 60,
-  props: Schema.Struct({ title: Schema.String }),
-  model: Schema.Struct({ ticks: Schema.Number }),
-  cue: ChildCue,
-  tracks: {},
+  params: Schema.Struct({ title: Schema.String }),
+  state: Schema.Struct({ ticks: Schema.Number }),
+  markers: ChildMarker,
 }).make({
   init: () => ({ ticks: 0 }),
-  script: () => [Cue.at(2, ChildCue.Tick())],
-  evolve: { Tick: ($) => $.evolve({ ticks: $.model.ticks + 1 }) },
-  view: ({ props, model }) => jsx("h2", { children: `${props.title}:${model.ticks}` }),
+  markers: () => [Marker.at(2, ChildMarker.Tick())],
+  evolve: { Tick: ($) => $.evolve({ ticks: $.state.ticks + 1 }) },
+  view: ({ params, state }) => jsx("h2", { children: `${params.title}:${state.ticks}` }),
 })
 
-const ParentCue = Cue.TaggedEnum({ Go: {} })
+const ParentMarker = Marker.TaggedEnum({ Go: {} })
 
-const Parent = Scene.define({
+const Parent = Timeline.define({
   name: "Parent",
-  size: { width: 1920, height: 1080 },
-  fps: 30,
+  resolution: { width: 1920, height: 1080 },
+  frameRate: 30,
   duration: 120,
-  props: Schema.Struct({ title: Schema.String }),
-  model: Schema.Struct({ ready: Schema.Boolean }),
-  cue: ParentCue,
-  tracks: {},
+  params: Schema.Struct({ title: Schema.String }),
+  state: Schema.Struct({ ready: Schema.Boolean }),
+  markers: ParentMarker,
 }).make({
   init: () => ({ ready: true }),
-  view: ({ props }) => Intro({ from: 45, duration: 10, props: { title: props.title } }),
+  view: ({ params }) => Intro({ start: 45, duration: 10, params: { title: params.title } }),
 })
 
 const prepareParent = (title: string) => Effect.runPromise(Video.prepare(Parent, { title }))
@@ -307,32 +365,31 @@ class Lookup extends Prepare.Service<Lookup>()("video/Lookup", {
   success: Schema.Struct({ name: Schema.String }),
 }) {}
 
-const PreparedChild = Scene.define({
+const PreparedChild = Timeline.define({
   name: "PreparedChild",
-  size: { width: 2, height: 2 },
-  fps: 1,
+  resolution: { width: 2, height: 2 },
+  frameRate: 1,
   duration: 4,
-  props: Schema.Struct({ id: Schema.String }),
-  model: Schema.Struct({}),
-  cue: ParentCue,
-  tracks: {},
-  prepares: { release: { service: Lookup, args: ({ props }) => ({ id: props.id }) } },
+  params: Schema.Struct({ id: Schema.String }),
+  state: Schema.Struct({}),
+  markers: ParentMarker,
+  prepares: { release: { service: Lookup, args: ({ params }) => ({ id: params.id }) } },
 }).make({
   init: () => ({}),
   view: () => null,
 })
 
-describe("Video child scenes", () => {
+describe("Video child timelines", () => {
   test("child is invisible outside its window", async () => {
     const snapshot = await prepareParent("Hi")
     const before = Video.render(snapshot, 44)
     if (before instanceof FrameOutOfRange) throw new Error("expected render")
     expect(before.node).toBeNull()
-    expect(before.children).toEqual([])
+    expect(before.clips).toEqual([])
     const after = Video.render(snapshot, 55)
     if (after instanceof FrameOutOfRange) throw new Error("expected render")
     expect(after.node).toBeNull()
-    expect(after.children).toEqual([])
+    expect(after.clips).toEqual([])
   })
 
   test("child renders inside its window with a trace", async () => {
@@ -340,88 +397,85 @@ describe("Video child scenes", () => {
     const at = Video.render(snapshot, 45)
     if (at instanceof FrameOutOfRange) throw new Error("expected render")
     expect(at.node).toEqual(jsx("h2", { children: "Hi:0" }))
-    expect(at.children).toHaveLength(1)
-    expect(at.children[0]).toMatchObject({ name: "Intro", from: 45, localFrame: 0, cues: [], model: { ticks: 0 } })
+    expect(at.clips).toHaveLength(1)
+    expect(at.clips[0]).toMatchObject({ name: "Intro", start: 45, localFrame: 0, markers: [], state: { ticks: 0 } })
     const tick = Video.render(snapshot, 47)
     if (tick instanceof FrameOutOfRange) throw new Error("expected render")
     expect(tick.node).toEqual(jsx("h2", { children: "Hi:1" }))
-    expect(tick.children[0]).toMatchObject({ localFrame: 2, cues: ["Tick"], model: { ticks: 1 } })
+    expect(tick.clips[0]).toMatchObject({ localFrame: 2, markers: ["Tick"], state: { ticks: 1 } })
     const edge = Video.render(snapshot, 54)
     if (edge instanceof FrameOutOfRange) throw new Error("expected render")
-    expect(edge.children[0]).toMatchObject({ localFrame: 9 })
+    expect(edge.clips[0]).toMatchObject({ localFrame: 9 })
   })
 
   test("child trace appears in inspectAt", async () => {
     const snapshot = await prepareParent("Hi")
     const inspection = Video.inspectAt(snapshot, 47)
     if (inspection instanceof FrameOutOfRange) throw new Error("expected inspection")
-    expect(inspection.children).toHaveLength(1)
-    expect(inspection.children[0]).toMatchObject({ name: "Intro", cues: ["Tick"] })
+    expect(inspection.clips).toHaveLength(1)
+    expect(inspection.clips[0]).toMatchObject({ name: "Intro", markers: ["Tick"] })
   })
 
   test("child duration defaults to the child duration", async () => {
-    const Wide = Scene.define({
+    const Wide = Timeline.define({
       name: "Wide",
-      size: { width: 2, height: 2 },
-      fps: 1,
+      resolution: { width: 2, height: 2 },
+      frameRate: 1,
       duration: 8,
-      props: Schema.Struct({}),
-      model: Schema.Struct({}),
-      cue: ParentCue,
-      tracks: {},
+      params: Schema.Struct({}),
+      state: Schema.Struct({}),
+      markers: ParentMarker,
     }).make({
       init: () => ({}),
-      view: () => Intro({ from: 2, props: { title: "D" } }),
+      view: () => Intro({ start: 2, params: { title: "D" } }),
     })
     const snapshot = await Effect.runPromise(Video.prepare(Wide, {}))
     const at = Video.render(snapshot, 5)
     if (at instanceof FrameOutOfRange) throw new Error("expected render")
-    expect(at.children[0]).toMatchObject({ name: "Intro", localFrame: 3 })
+    expect(at.clips[0]).toMatchObject({ name: "Intro", localFrame: 3 })
   })
 
-  test("child with prepares throws SceneInvalid", async () => {
-    const BadParent = Scene.define({
+  test("child with prepares throws TimelineInvalid", async () => {
+    const BadParent = Timeline.define({
       name: "BadParent",
-      size: { width: 2, height: 2 },
-      fps: 1,
+      resolution: { width: 2, height: 2 },
+      frameRate: 1,
       duration: 4,
-      props: Schema.Struct({}),
-      model: Schema.Struct({}),
-      cue: ParentCue,
-      tracks: {},
+      params: Schema.Struct({}),
+      state: Schema.Struct({}),
+      markers: ParentMarker,
     }).make({
       init: () => ({}),
       view: () => {
-        Video.renderChild(PreparedChild, { from: 0, props: { id: "x" } })
+        Video.renderClip(PreparedChild, { start: 0, params: { id: "x" } })
         return null
       },
     })
     const snapshot = await Effect.runPromise(Video.prepare(BadParent, {}))
-    expect(() => Video.render(snapshot, 0)).toThrow(SceneInvalid)
+    expect(() => Video.render(snapshot, 0)).toThrow(TimelineInvalid)
   })
 
-  test("child with invalid props throws SceneInvalid", async () => {
-    const BadProps = Scene.define({
-      name: "BadProps",
-      size: { width: 2, height: 2 },
-      fps: 1,
+  test("child with invalid params throws TimelineInvalid", async () => {
+    const BadParams = Timeline.define({
+      name: "BadParams",
+      resolution: { width: 2, height: 2 },
+      frameRate: 1,
       duration: 4,
-      props: Schema.Struct({}),
-      model: Schema.Struct({}),
-      cue: ParentCue,
-      tracks: {},
+      params: Schema.Struct({}),
+      state: Schema.Struct({}),
+      markers: ParentMarker,
     }).make({
       init: () => ({}),
       view: () => {
-        Video.renderChild(Intro, { from: 0, props: { wrong: 1 } })
+        Video.renderClip(Intro, { start: 0, params: { wrong: 1 } })
         return null
       },
     })
-    const snapshot = await Effect.runPromise(Video.prepare(BadProps, {}))
-    expect(() => Video.render(snapshot, 0)).toThrow(/Invalid props/)
+    const snapshot = await Effect.runPromise(Video.prepare(BadParams, {}))
+    expect(() => Video.render(snapshot, 0)).toThrow(/Invalid params/)
   })
 
-  test("renderChild outside render throws SceneInvalid", () => {
-    expect(() => Video.renderChild(Intro, { from: 0, props: { title: "x" } })).toThrow(SceneInvalid)
+  test("renderClip outside render throws TimelineInvalid", () => {
+    expect(() => Video.renderClip(Intro, { start: 0, params: { title: "x" } })).toThrow(TimelineInvalid)
   })
 })

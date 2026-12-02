@@ -1,43 +1,43 @@
-export { Cue } from "./cue.ts"
+export { Marker } from "./marker.ts"
 export type {
-  CueConstructor,
-  CueEnum,
-  CueRule,
-  CueUnion,
-  ScheduledCue,
+  MarkerConstructor,
+  MarkerEnum,
+  MarkerRule,
+  MarkerUnion,
+  PlacedMarker,
   TriggerOf,
-} from "./cue.ts"
-export { Track } from "./track.ts"
-export type { Ease, Keyframe, TrackInspection } from "./track.ts"
+} from "./marker.ts"
+export { curve } from "./keyframes.ts"
+export type { Ease, Keyframe, KeyframeCurve, KeyframeInspection } from "./keyframes.ts"
 export { Prepare } from "./prepare.ts"
 export type { AnyPrepareService, PrepareArgs, PrepareServiceClass } from "./prepare.ts"
-export { Simulation } from "./simulation.ts"
-export type { Rng, SimulationSpec, StepContext } from "./simulation.ts"
+export { Generator } from "./generator.ts"
+export type { Rng, GeneratorSpec, StepContext } from "./generator.ts"
 export { Video } from "./video.ts"
 export type {
-  AnyScene,
-  ChildTrace,
+  AnyTimeline,
+  ClipTrace,
   DeriveContext,
   EvolvePatch,
   Evolver,
-  FrameState,
+  FrameSample,
+  IndexedMarker,
   Inspection,
   Json,
   PrepareError,
-  RenderChildOptions,
+  ClipPlacement,
   RenderResult,
   RequirementsOf,
-  SceneDefinition,
+  TimelineDefinition,
   Snapshot,
-  TimelineCue,
   ViewContext,
 } from "./video.ts"
 export {
-  CueOutOfRange,
+  MarkerOutOfRange,
   FrameOutOfRange,
   InputInvalid,
   PreparationFailed,
-  PropsInvalid,
-  SceneInvalid,
-  TrackInvalid,
+  ParamsInvalid,
+  TimelineInvalid,
+  KeyframesInvalid,
 } from "./errors.ts"

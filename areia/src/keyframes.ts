@@ -1,6 +1,6 @@
-import { TrackInvalid } from "./errors.ts"
+import { KeyframesInvalid } from "./errors.ts"
 
-export type Ease = "linear" | "outCubic"
+export type Ease = "linear" | "easeOut"
 
 export interface Keyframe {
   readonly frame: number
@@ -8,19 +8,19 @@ export interface Keyframe {
   readonly ease?: Ease
 }
 
-export interface TrackInspection {
+export interface KeyframeInspection {
   readonly value: number
   readonly activeKeyframes: readonly Keyframe[]
   readonly easing: Ease | "hold"
   readonly segmentProgress: number
 }
 
-export interface Track {
+export interface KeyframeCurve {
   readonly sample: (frame: number) => number
-  readonly inspect: (frame: number) => TrackInspection
+  readonly inspect: (frame: number) => KeyframeInspection
 }
 
-const isEase = (ease: unknown): ease is Ease => ease === "linear" || ease === "outCubic"
+const isEase = (ease: unknown): ease is Ease => ease === "linear" || ease === "easeOut"
 
 // Plain multiplication, not `**`: IEEE products round identically on every engine; pow does not.
 const applyEase = (ease: Ease, t: number): number => {
@@ -31,27 +31,30 @@ const applyEase = (ease: Ease, t: number): number => {
 
 const validate = (frames: readonly Keyframe[]): void => {
   if (frames.length === 0) {
-    throw new TrackInvalid({ message: "Track.keyframes requires at least one keyframe" })
+    throw new KeyframesInvalid({ message: "keyframes requires at least one keyframe" })
   }
   for (const kf of frames) {
     if (!Number.isSafeInteger(kf.frame) || kf.frame < 0) {
-      throw new TrackInvalid({ message: `keyframe frame must be a nonnegative safe integer, got ${String(kf.frame)}` })
+      throw new KeyframesInvalid({ message: `keyframe frame must be a nonnegative safe integer, got ${String(kf.frame)}` })
     }
     if (typeof kf.value !== "number" || !Number.isFinite(kf.value)) {
-      throw new TrackInvalid({ message: `keyframe value must be finite, got ${String(kf.value)}` })
+      throw new KeyframesInvalid({ message: `keyframe value must be finite, got ${String(kf.value)}` })
     }
     if (kf.ease !== undefined && !isEase(kf.ease)) {
-      throw new TrackInvalid({ message: `keyframe ease must be "linear" or "outCubic", got ${String(kf.ease)}` })
+      throw new KeyframesInvalid({ message: `keyframe ease must be "linear" or "easeOut", got ${String(kf.ease)}` })
     }
   }
   for (let i = 1; i < frames.length; i++) {
     if (frames[i]!.frame <= frames[i - 1]!.frame) {
-      throw new TrackInvalid({ message: "keyframe frames must be strictly increasing" })
+      throw new KeyframesInvalid({ message: "keyframe frames must be strictly increasing" })
     }
   }
 }
 
-const keyframes = (frames: readonly Keyframe[]): Track => {
+export const curve = (frames: readonly Keyframe[]): KeyframeCurve => {
+  if (!Array.isArray(frames)) {
+    throw new KeyframesInvalid({ message: "keyframes must be a plain array of keyframes" })
+  }
   validate(frames)
   const first = frames[0]!
   const last = frames[frames.length - 1]!
@@ -69,7 +72,7 @@ const keyframes = (frames: readonly Keyframe[]): Track => {
     return lo
   }
   const sample = (frame: number): number => inspect(frame).value
-  const inspect = (frame: number): TrackInspection => {
+  const inspect = (frame: number): KeyframeInspection => {
     if (frame <= first.frame) {
       return { value: first.value, activeKeyframes: [first], easing: "hold", segmentProgress: 0 }
     }
@@ -94,5 +97,3 @@ const keyframes = (frames: readonly Keyframe[]): Track => {
   }
   return { sample, inspect }
 }
-
-export const Track = { keyframes }

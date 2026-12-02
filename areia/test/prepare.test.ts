@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Effect, Layer, Schema } from "effect"
-import { Cue, Video } from "../src/index.ts"
+import { Marker, Video } from "../src/index.ts"
 import { Prepare } from "../src/index.ts"
-import { Scene } from "../src/dom/index.ts"
+import { Timeline } from "../src/dom/index.ts"
 import { jsx } from "../src/dom/jsx-runtime.ts"
 import { PreparationFailed } from "../src/errors.ts"
 class ReleaseNotFound {
@@ -39,24 +39,23 @@ export class ReleaseLookup extends Prepare.Service<ReleaseLookup>()("ReleaseLook
   )
 }
 
-const PageCue = Cue.TaggedEnum({ Shown: {} })
+const PageMarker = Marker.TaggedEnum({ Shown: {} })
 
-const Page = Scene.define({
+const Page = Timeline.define({
   name: "ReleasePage",
-  size: { width: 1920, height: 1080 },
-  fps: 30,
+  resolution: { width: 1920, height: 1080 },
+  frameRate: 30,
   duration: 60,
-  props: Schema.Struct({ releaseId: Schema.String }),
-  model: Schema.Struct({ seen: Schema.Boolean }),
-  cue: PageCue,
-  tracks: {},
-  prepares: { release: { service: ReleaseLookup, args: ({ props }) => ({ releaseId: props.releaseId }) } },
+  params: Schema.Struct({ releaseId: Schema.String }),
+  state: Schema.Struct({ seen: Schema.Boolean }),
+  markers: PageMarker,
+  prepares: { release: { service: ReleaseLookup, args: ({ params }) => ({ releaseId: params.releaseId }) } },
 }).make({
   init: () => ({ seen: false }),
   view: ({ prepared }) => jsx("h1", { children: prepared.release.headline }),
 })
 
-const provided = Page.pipe(Scene.provide(ReleaseLookup.layer.pipe(Layer.provide(catalogLive("Areia", "Ships today")))))
+const provided = Page.pipe(Timeline.provide(ReleaseLookup.layer.pipe(Layer.provide(catalogLive("Areia", "Ships today")))))
 
 describe("Prepare catalog scenario", () => {
   test("prepared data appears in the view context", async () => {
@@ -89,7 +88,7 @@ describe("Prepare catalog scenario", () => {
     expect(rendered.node).toEqual(jsx("h1", { children: "Ships today" }))
   })
 
-  test("unprovided scene keeps the lookup requirement", async () => {
+  test("unprovided timeline keeps the lookup requirement", async () => {
     const snapshot = await Effect.runPromise(
       Video.prepare(Page, { releaseId: "areia-1" }).pipe(
         Effect.provide(ReleaseLookup.layer.pipe(Layer.provide(catalogLive("Other", "Changed")))),

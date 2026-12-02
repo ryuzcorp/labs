@@ -3,31 +3,37 @@ import { formatFailure, parseArgs } from "../src/cli.ts";
 
 describe("parseArgs", () => {
   test("render without --out is an args error", () => {
-    const parsed = parseArgs(["render", "a.scene.tsx", "--props", "p.json"]);
+    const parsed = parseArgs(["render", "a.timeline.tsx", "--params", "p.json"]);
     expect(parsed._tag).toBe("ArgsError");
     if (parsed._tag === "ArgsError") expect(parsed.stage).toBe("args");
   });
 
-  test("render rejects a non-scene entry", () => {
-    const parsed = parseArgs(["render", "a.view.tsx", "--props", "p.json", "--out", "out/release.mp4"]);
+  test("render rejects a non-timeline entry", () => {
+    const parsed = parseArgs(["render", "a.view.tsx", "--params", "p.json", "--out", "out/release.mp4"]);
     expect(parsed._tag).toBe("ArgsError");
     if (parsed._tag === "ArgsError") {
       expect(parsed.stage).toBe("args");
-      expect(parsed.message).toContain(".scene.");
+      expect(parsed.message).toContain(".timeline.");
     }
   });
 
-  test("dev rejects a non-scene entry", () => {
-    const parsed = parseArgs(["dev", "intro.view.tsx", "--props", "p.json"]);
+  test("render rejects a legacy .scene entry", () => {
+    const parsed = parseArgs(["render", "a.scene.tsx", "--params", "p.json", "--out", "out/release.mp4"]);
     expect(parsed._tag).toBe("ArgsError");
     if (parsed._tag === "ArgsError") expect(parsed.stage).toBe("args");
   });
 
-  test("dev accepts a .scene.ts entry with the default port", () => {
-    expect(parseArgs(["dev", "intro.scene.ts", "--props", "p.json"])).toEqual({
+  test("dev rejects a non-timeline entry", () => {
+    const parsed = parseArgs(["dev", "intro.view.tsx", "--params", "p.json"]);
+    expect(parsed._tag).toBe("ArgsError");
+    if (parsed._tag === "ArgsError") expect(parsed.stage).toBe("args");
+  });
+
+  test("dev accepts a .timeline.ts entry with the default port", () => {
+    expect(parseArgs(["dev", "intro.timeline.ts", "--params", "p.json"])).toEqual({
       _tag: "Dev",
-      entry: "intro.scene.ts",
-      props: "p.json",
+      entry: "intro.timeline.ts",
+      params: "p.json",
       port: 4173,
     });
   });
@@ -42,12 +48,12 @@ describe("parseArgs", () => {
     expect(parsed._tag).toBe("ArgsError");
   });
 
-  test("render parses entry, props, out, replayDir", () => {
-    const parsed = parseArgs(["render", "a.scene.tsx", "--props", "p.json", "--out", "out/release.mp4"]);
+  test("render parses entry, params, out, replayDir", () => {
+    const parsed = parseArgs(["render", "a.timeline.tsx", "--params", "p.json", "--out", "out/release.mp4"]);
     expect(parsed).toEqual({
       _tag: "Render",
-      entry: "a.scene.tsx",
-      props: "p.json",
+      entry: "a.timeline.tsx",
+      params: "p.json",
       out: "out/release.mp4",
       replayDir: "out/release.areia",
     });
@@ -65,8 +71,8 @@ describe("parseArgs", () => {
 });
 
 describe("formatFailure", () => {
-  test("PropsInvalid maps to props", () => {
-    expect(formatFailure({ _tag: "PropsInvalid", message: "bad" })).toEqual({ stage: "props", message: "bad" });
+  test("ParamsInvalid maps to params", () => {
+    expect(formatFailure({ _tag: "ParamsInvalid", message: "bad" })).toEqual({ stage: "params", message: "bad" });
   });
 
   test("PreparationFailed maps to preparation", () => {
@@ -76,15 +82,22 @@ describe("formatFailure", () => {
     });
   });
 
-  test("CueOutOfRange maps to preparation", () => {
-    expect(formatFailure({ _tag: "CueOutOfRange", message: "bad", frame: 9 })).toEqual({
+  test("MarkerOutOfRange maps to preparation", () => {
+    expect(formatFailure({ _tag: "MarkerOutOfRange", message: "bad", frame: 9 })).toEqual({
       stage: "preparation",
       message: "bad",
     });
   });
 
-  test("SceneInvalid maps to preparation", () => {
-    expect(formatFailure({ _tag: "SceneInvalid", message: "bad" })).toEqual({
+  test("TimelineInvalid maps to preparation", () => {
+    expect(formatFailure({ _tag: "TimelineInvalid", message: "bad" })).toEqual({
+      stage: "preparation",
+      message: "bad",
+    });
+  });
+
+  test("KeyframesInvalid maps to preparation", () => {
+    expect(formatFailure({ _tag: "KeyframesInvalid", message: "bad" })).toEqual({
       stage: "preparation",
       message: "bad",
     });

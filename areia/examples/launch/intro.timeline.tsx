@@ -1,10 +1,10 @@
 /** @jsxImportSource areia/dom */
 import * as stylex from "@stylexjs/stylex"
 import * as Schema from "effect/Schema"
-import { Cue, Simulation, Track } from "areia"
-import { Scene } from "areia/dom"
+import { Generator, Marker } from "areia"
+import { Timeline } from "areia/dom"
 
-export const IntroCue = Cue.TaggedEnum({
+export const IntroMarker = Marker.TaggedEnum({
   TitleShown: {},
 })
 
@@ -21,7 +21,7 @@ const Sparks = Schema.Array(Spark)
 const SPARK_COUNT = 36
 
 const styles = stylex.create({
-  scene: {
+  stage: {
     position: "absolute",
     inset: 0,
     display: "grid",
@@ -47,24 +47,24 @@ const styles = stylex.create({
   fade: (opacity: number) => ({ opacity }),
 })
 
-export const Intro = Scene.define({
+export const Intro = Timeline.define({
   name: "Intro",
-  size: { width: 1920, height: 1080 },
-  fps: 30,
+  resolution: { width: 1920, height: 1080 },
+  frameRate: 30,
   duration: 60,
-  props: Schema.Struct({ title: Schema.String }),
-  model: Schema.Struct({ title: Schema.Boolean }),
-  cue: IntroCue,
-  tracks: { fade: Track.keyframes([{ frame: 12, value: 0 }, { frame: 24, value: 1, ease: "outCubic" }]) },
+  params: Schema.Struct({ title: Schema.String }),
+  state: Schema.Struct({ title: Schema.Boolean }),
+  markers: IntroMarker,
+  keyframes: { fade: [{ frame: 12, value: 0 }, { frame: 24, value: 1, ease: "easeOut" }] },
 }).make({
   init: () => ({ title: false }),
-  script: () => [Cue.at(12, IntroCue.TitleShown())],
+  markers: () => [Marker.at(12, IntroMarker.TitleShown())],
   evolve: {
     TitleShown: ($) => $.evolve({ title: true }),
   },
-  derive: ({ tracks }) => ({ opacity: tracks.fade }),
-  simulations: {
-    sparks: Simulation.make({
+  derive: ({ keyframes }) => ({ opacity: keyframes.fade }),
+  generators: {
+    sparks: Generator.make({
       state: Sparks,
       seed: "intro-sparks",
       init: () =>
@@ -103,10 +103,10 @@ export const Intro = Scene.define({
       checkpointEvery: 30,
     }),
   },
-  view: ({ props, model, derived, simulations }) => (
-    <section {...stylex.attrs(styles.scene)}>
+  view: ({ params, state, derived, generators }) => (
+    <section {...stylex.attrs(styles.stage)}>
       <svg {...stylex.attrs(styles.sky)} viewBox="0 0 1920 1080">
-        {simulations.sparks.map((spark, i) => (
+        {generators.sparks.map((spark, i) => (
           <circle
             key={i}
             cx={spark.x}
@@ -118,7 +118,7 @@ export const Intro = Scene.define({
         ))}
       </svg>
       <h1 {...stylex.attrs(styles.title, styles.fade(derived.opacity))}>
-        {model.title ? props.title : "\u00a0"}
+        {state.title ? params.title : "\u00a0"}
       </h1>
     </section>
   ),

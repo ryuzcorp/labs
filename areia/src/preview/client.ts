@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { Video } from "areia";
 import { mount } from "areia/dom";
-import scene from "__areia_view";
+import timeline from "__areia_view";
 
 const stage = document.getElementById("stage") as HTMLElement;
 const viewport = document.getElementById("viewport") as HTMLElement;
@@ -11,14 +11,19 @@ const prevBtn = document.getElementById("prev") as HTMLButtonElement;
 const nextBtn = document.getElementById("next") as HTMLButtonElement;
 const scrub = document.getElementById("scrub") as HTMLInputElement;
 const readout = document.getElementById("frame-readout") as HTMLElement;
-const cueList = document.getElementById("cue-timeline") as HTMLOListElement;
+const markerList = document.getElementById("marker-index") as HTMLOListElement;
 const inspector = document.getElementById("inspector") as HTMLElement;
 const errors = document.getElementById("errors") as HTMLElement;
 
 type ClientSnapshot = Parameters<typeof Video.render>[0];
 type ClientEncoded = Parameters<typeof Video.restore>[1];
 
-const def = scene["~areia"];
+const meta = {
+  width: timeline.resolution.width,
+  height: timeline.resolution.height,
+  frameRate: timeline.frameRate,
+  duration: timeline.duration,
+};
 
 let snapshot: ClientSnapshot | null = null;
 let frame = 0;
@@ -35,7 +40,7 @@ function showError(stage_: string, message: string): void {
 
 function fitStage(): void {
   const rect = viewport.getBoundingClientRect();
-  const scale = Math.min(rect.width / def.width, rect.height / def.height);
+  const scale = Math.min(rect.width / meta.width, rect.height / meta.height);
   stage.style.transform = `scale(${Number.isFinite(scale) ? scale : 1})`;
 }
 
@@ -43,38 +48,38 @@ function isOutOfRange(value: unknown): value is { readonly _tag: "FrameOutOfRang
   return typeof value === "object" && value !== null && "_tag" in value && value._tag === "FrameOutOfRange";
 }
 
-interface CueRow {
+interface MarkerRow {
   readonly frame: number;
   readonly tag: string;
   readonly source: string;
 }
 
-function timelineOf(value: unknown): readonly CueRow[] {
-  if (typeof value !== "object" || value === null || !("timeline" in value)) return [];
-  const timeline = value.timeline;
-  if (!Array.isArray(timeline)) return [];
-  const rows: CueRow[] = [];
-  for (const entry of timeline) {
+function markerIndexOf(value: unknown): readonly MarkerRow[] {
+  if (typeof value !== "object" || value === null || !("markers" in value)) return [];
+  const markers = value.markers;
+  if (!Array.isArray(markers)) return [];
+  const rows: MarkerRow[] = [];
+  for (const entry of markers) {
     if (typeof entry !== "object" || entry === null) continue;
     if (!("frame" in entry) || typeof entry.frame !== "number") continue;
     if (!("source" in entry) || typeof entry.source !== "string") continue;
     let tag = "?";
     if (
-      "cue" in entry &&
-      typeof entry.cue === "object" &&
-      entry.cue !== null &&
-      "_tag" in entry.cue &&
-      typeof entry.cue._tag === "string"
+      "marker" in entry &&
+      typeof entry.marker === "object" &&
+      entry.marker !== null &&
+      "_tag" in entry.marker &&
+      typeof entry.marker._tag === "string"
     ) {
-      tag = entry.cue._tag;
+      tag = entry.marker._tag;
     }
     rows.push({ frame: entry.frame, tag, source: entry.source });
   }
   return rows;
 }
 
-function updateCueFired(): void {
-  for (const item of cueList.querySelectorAll("li")) {
+function updateMarkerFired(): void {
+  for (const item of markerList.querySelectorAll("li")) {
     const button = item.querySelector("button");
     if (button === null) continue;
     const at = Number(button.dataset.frame ?? "NaN");
@@ -82,9 +87,9 @@ function updateCueFired(): void {
   }
 }
 
-function renderCueTimeline(): void {
-  cueList.replaceChildren();
-  for (const row of timelineOf(snapshot)) {
+function renderMarkerIndex(): void {
+  markerList.replaceChildren();
+  for (const row of markerIndexOf(snapshot)) {
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
@@ -95,9 +100,9 @@ function renderCueTimeline(): void {
       showFrame(row.frame);
     });
     item.append(button);
-    cueList.append(item);
+    markerList.append(item);
   }
-  updateCueFired();
+  updateMarkerFired();
 }
 
 function showFrame(index: number): void {
@@ -105,21 +110,22 @@ function showFrame(index: number): void {
   const result = Video.render(snapshot, index);
   if (isOutOfRange(result)) return;
   mount(stage, result.node);
-  frame = result.state.frame;
-  readout.textContent = `frame ${result.state.frame} · t=${result.state.time.toFixed(2)}s · ${result.state.hash.slice(0, 12)}`;
+  frame = result.sample.frame;
+  readout.textContent = `frame ${result.sample.frame} · ${result.sample.timecode} · ${result.sample.hash.slice(0, 12)}`;
   scrub.value = String(frame);
-  updateCueFired();
+  updateMarkerFired();
   inspector.textContent = JSON.stringify(
     {
-      frame: result.state.frame,
-      time: result.state.time,
-      hash: result.state.hash,
-      cues: result.state.cues,
-      model: result.state.model,
-      tracks: result.state.tracks,
-      derived: result.state.derived,
-      simulations: result.state.simulations,
-      children: result.children,
+      frame: result.sample.frame,
+      time: result.sample.time,
+      timecode: result.sample.timecode,
+      hash: result.sample.hash,
+      markers: result.sample.markers,
+      state: result.sample.state,
+      keyframes: result.sample.keyframes,
+      derived: result.sample.derived,
+      generators: result.sample.generators,
+      clips: result.clips,
     },
     null,
     2,
@@ -134,9 +140,9 @@ function stopPlayback(): void {
 function tick(now: number): void {
   if (!playing || snapshot === null) return;
   const elapsed = (now - playOrigin) / 1000;
-  const next = Math.min(def.duration - 1, baseFrame + Math.floor(elapsed * def.fps));
+  const next = Math.min(meta.duration - 1, baseFrame + Math.floor(elapsed * meta.frameRate));
   showFrame(next);
-  if (next >= def.duration - 1) {
+  if (next >= meta.duration - 1) {
     stopPlayback();
     return;
   }
@@ -184,8 +190,10 @@ window.addEventListener("resize", () => fitStage());
 function stageOf(error: unknown): string {
   if (typeof error === "object" && error !== null && "_tag" in error) {
     const tag = error._tag;
-    if (tag === "PropsInvalid") return "props";
-    if (tag === "PreparationFailed" || tag === "CueOutOfRange" || tag === "SceneInvalid") return "preparation";
+    if (tag === "ParamsInvalid") return "params";
+    if (tag === "PreparationFailed" || tag === "MarkerOutOfRange" || tag === "TimelineInvalid" || tag === "KeyframesInvalid") {
+      return "preparation";
+    }
     if (tag === "InputInvalid") return "manifest";
     if (tag === "FrameOutOfRange") return "frame";
   }
@@ -201,7 +209,7 @@ function messageOf(error: unknown): string {
 
 function asEncoded(value: unknown): ClientEncoded | null {
   if (typeof value !== "object" || value === null) return null;
-  if (!("props" in value) || !("prepared" in value)) return null;
+  if (!("params" in value) || !("prepared" in value)) return null;
   if (typeof value.prepared !== "object" || value.prepared === null) return null;
   return value as ClientEncoded;
 }
@@ -245,15 +253,15 @@ async function reloadSnapshot(): Promise<void> {
   }
   let restored: ClientSnapshot;
   try {
-    restored = Effect.runSync(Video.restore(scene, encoded)) as ClientSnapshot;
+    restored = Effect.runSync(Video.restore(timeline, encoded)) as ClientSnapshot;
   } catch (error: unknown) {
     showError(stageOf(error), messageOf(error));
     return;
   }
   snapshot = restored;
   errors.textContent = "";
-  renderCueTimeline();
-  showFrame(Math.min(frame, def.duration - 1));
+  renderMarkerIndex();
+  showFrame(Math.min(frame, meta.duration - 1));
 }
 
 const hot = (import.meta as unknown as { hot?: { on: (event: string, cb: () => void) => void } }).hot;
@@ -263,9 +271,9 @@ if (hot !== undefined) {
   });
 }
 
-stage.style.width = `${def.width}px`;
-stage.style.height = `${def.height}px`;
+stage.style.width = `${meta.width}px`;
+stage.style.height = `${meta.height}px`;
 scrub.min = "0";
-scrub.max = String(def.duration - 1);
+scrub.max = String(meta.duration - 1);
 fitStage();
 void reloadSnapshot();

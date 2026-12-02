@@ -8,7 +8,7 @@ import { EncodingFailed } from "./errors.ts";
 import { trackEncode } from "./interrupt.ts";
 export interface EncodeMp4Input {
   readonly framesDir: string;
-  readonly fps: number;
+  readonly frameRate: number;
   readonly frameCount: number;
   readonly outPath: string;
 }
@@ -50,7 +50,7 @@ function runEncode(input: EncodeMp4Input): Effect.Effect<string, EncodingFailed>
     const args = [
       "-y",
       "-framerate",
-      String(input.fps),
+      String(input.frameRate),
       "-start_number",
       "0",
       "-i",

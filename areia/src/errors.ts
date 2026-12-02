@@ -5,7 +5,7 @@ export class FrameOutOfRange extends Schema.TaggedError<FrameOutOfRange>()("Fram
   duration: Schema.Number,
 }) {}
 
-export class PropsInvalid extends Schema.TaggedError<PropsInvalid>()("PropsInvalid", {
+export class ParamsInvalid extends Schema.TaggedError<ParamsInvalid>()("ParamsInvalid", {
   message: Schema.String,
 }) {}
 
@@ -17,15 +17,15 @@ export class InputInvalid extends Schema.TaggedError<InputInvalid>()("InputInval
   message: Schema.String,
 }) {}
 
-export class SceneInvalid extends Schema.TaggedError<SceneInvalid>()("SceneInvalid", {
+export class TimelineInvalid extends Schema.TaggedError<TimelineInvalid>()("TimelineInvalid", {
   message: Schema.String,
 }) {}
 
-export class TrackInvalid extends Schema.TaggedError<TrackInvalid>()("TrackInvalid", {
+export class KeyframesInvalid extends Schema.TaggedError<KeyframesInvalid>()("KeyframesInvalid", {
   message: Schema.String,
 }) {}
 
-export class CueOutOfRange extends Schema.TaggedError<CueOutOfRange>()("CueOutOfRange", {
+export class MarkerOutOfRange extends Schema.TaggedError<MarkerOutOfRange>()("MarkerOutOfRange", {
   message: Schema.String,
   frame: Schema.Number,
 }) {}

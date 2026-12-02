@@ -1,4 +1,4 @@
-import type { Rng } from "../simulation.ts"
+import type { Rng } from "../generator.ts"
 
 /** Fisher–Yates permutation of `0..length-1` driven by a seeded generator. */
 export const shuffledOrder = (length: number, rng: Rng): number[] => {

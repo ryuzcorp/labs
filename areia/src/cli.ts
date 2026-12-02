@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { createServer as createViteServer, type ViteDevServer } from "vite";
 import { InMemory, RenderJobs } from "./alchemy/index.ts";
 import { Video } from "./index.ts";
-import type { AnyScene, Snapshot } from "./index.ts";
+import type { AnyTimeline, Snapshot } from "./index.ts";
 import {
   EncoderLive,
   FrameCaptureLive,
@@ -25,11 +25,11 @@ import {
 export type ParsedArgs =
   | { readonly _tag: "Help" }
   | { readonly _tag: "ArgsError"; readonly stage: "args"; readonly message: string }
-  | { readonly _tag: "Dev"; readonly entry: string; readonly props: string; readonly port: number }
+  | { readonly _tag: "Dev"; readonly entry: string; readonly params: string; readonly port: number }
   | {
       readonly _tag: "Render";
       readonly entry: string;
-      readonly props: string;
+      readonly params: string;
       readonly out: string;
       readonly replayDir: string;
     }
@@ -74,8 +74,8 @@ export function replayDirForOut(out: string): string {
   return `${base}.areia`;
 }
 
-function isSceneEntry(entry: string): boolean {
-  return entry.endsWith(".scene.tsx") || entry.endsWith(".scene.ts");
+function isTimelineEntry(entry: string): boolean {
+  return entry.endsWith(".timeline.tsx") || entry.endsWith(".timeline.ts");
 }
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
@@ -85,33 +85,33 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   }
   if (command === "dev") {
     const entry = firstPositional(rest);
-    if (entry === undefined) return { _tag: "ArgsError", stage: "args", message: "dev requires <entry.scene.tsx>" };
-    if (!isSceneEntry(entry)) {
-      return { _tag: "ArgsError", stage: "args", message: `dev entry must be a *.scene.tsx or *.scene.ts file: ${entry}` };
+    if (entry === undefined) return { _tag: "ArgsError", stage: "args", message: "dev requires <entry.timeline.tsx>" };
+    if (!isTimelineEntry(entry)) {
+      return { _tag: "ArgsError", stage: "args", message: `dev entry must be a *.timeline.tsx or *.timeline.ts file: ${entry}` };
     }
-    const props = takeFlag(rest, ["--props"]);
-    if (props === null) return { _tag: "ArgsError", stage: "args", message: "dev requires --props <file>" };
+    const params = takeFlag(rest, ["--params"]);
+    if (params === null) return { _tag: "ArgsError", stage: "args", message: "dev requires --params <file>" };
     const port = parsePort(takeFlag(rest, ["--port"]));
     if (port === null) return { _tag: "ArgsError", stage: "args", message: "dev requires a valid --port <n>" };
-    return { _tag: "Dev", entry, props, port };
+    return { _tag: "Dev", entry, params, port };
   }
   if (command === "render") {
     const entry = firstPositional(rest);
     if (entry === undefined) {
-      return { _tag: "ArgsError", stage: "args", message: "render requires <entry.scene.tsx>" };
+      return { _tag: "ArgsError", stage: "args", message: "render requires <entry.timeline.tsx>" };
     }
-    if (!isSceneEntry(entry)) {
+    if (!isTimelineEntry(entry)) {
       return {
         _tag: "ArgsError",
         stage: "args",
-        message: `render entry must be a *.scene.tsx or *.scene.ts file: ${entry}`,
+        message: `render entry must be a *.timeline.tsx or *.timeline.ts file: ${entry}`,
       };
     }
-    const props = takeFlag(rest, ["--props"]);
-    if (props === null) return { _tag: "ArgsError", stage: "args", message: "render requires --props <file>" };
+    const params = takeFlag(rest, ["--params"]);
+    if (params === null) return { _tag: "ArgsError", stage: "args", message: "render requires --params <file>" };
     const out = takeFlag(rest, ["--out"]);
     if (out === null) return { _tag: "ArgsError", stage: "args", message: "render requires --out <file>" };
-    return { _tag: "Render", entry, props, out, replayDir: replayDirForOut(out) };
+    return { _tag: "Render", entry, params, out, replayDir: replayDirForOut(out) };
   }
   if (command === "inspect") {
     const manifest = firstPositional(rest);
@@ -151,10 +151,11 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 }
 
 const STAGE_BY_TAG: Record<string, string> = {
-  PropsInvalid: "props",
+  ParamsInvalid: "params",
   PreparationFailed: "preparation",
-  CueOutOfRange: "preparation",
-  SceneInvalid: "preparation",
+  MarkerOutOfRange: "preparation",
+  TimelineInvalid: "preparation",
+  KeyframesInvalid: "preparation",
   InputInvalid: "manifest",
   BuildFailed: "build",
   ManifestInvalid: "manifest",
@@ -165,7 +166,7 @@ const STAGE_BY_TAG: Record<string, string> = {
 
 const KNOWN_STAGES: Record<string, true> = {
   args: true,
-  props: true,
+  params: true,
   preparation: true,
   build: true,
   manifest: true,
@@ -213,8 +214,8 @@ function failTagged(error: unknown): never {
 export function printHelp(): void {
   process.stdout.write(
     [
-      "areia dev <entry.scene.tsx> --props <file> [--port N]",
-      "areia render <entry.scene.tsx> --props <file> --out <file.mp4>",
+      "areia dev <entry.timeline.tsx> --params <file> [--port N]",
+      "areia render <entry.timeline.tsx> --params <file> --out <file.mp4>",
       "areia inspect <render.json> --frame N",
       "areia replay <render.json> --frame N --out <file.png>",
       "areia replay <render.json> --out <file.mp4>",
@@ -244,13 +245,13 @@ export function sourceAliases(): readonly { readonly find: string; readonly repl
   ];
 }
 
-/** Thrown when a CLI entry does not point at a v2 scene module. Maps to the `args` stage. */
-export class SceneEntryError extends Error {
+/** Thrown when a CLI entry does not point at a timeline module. Maps to the `args` stage. */
+export class TimelineEntryError extends Error {
   readonly _tag = "ArgsError";
   readonly stage = "args" as const;
   constructor(message: string) {
     super(message);
-    this.name = "SceneEntryError";
+    this.name = "TimelineEntryError";
   }
 }
 
@@ -259,19 +260,19 @@ function isFrameOutOfRange<A>(value: A | { readonly _tag: "FrameOutOfRange" }): 
 }
 
 /**
- * The Node-side scene loader: a Vite middleware-mode server with StyleX
+ * The Node-side timeline loader: a Vite middleware-mode server with StyleX
  * runtime injection disabled (it touches `document`, which crashes SSR), the
  * `areia/dom` JSX runtime, and the same package-resolve approach the render
  * build uses. Shared by render preparation and the dev server.
  */
-async function createSceneLoader(entryAbs: string): Promise<ViteDevServer> {
+async function createTimelineLoader(entryAbs: string): Promise<ViteDevServer> {
   return createViteServer({
     root: process.cwd(),
     // No HMR socket: this server only evaluates modules; the preview client server owns the browser socket.
     server: { middlewareMode: true, ws: false, fs: { allow: [packageDir(), process.cwd(), dirname(entryAbs)] } },
     // Own cache dir and no browser dep discovery: sharing `.vite` with the preview client server
     // re-optimizes deps under it and the browser gets 504 "Outdated Optimize Dep".
-    cacheDir: resolve(process.cwd(), "node_modules/.vite/areia-scene-loader"),
+    cacheDir: resolve(process.cwd(), "node_modules/.vite/areia-timeline-loader"),
     optimizeDeps: { noDiscovery: true },
     appType: "custom",
     oxc: { jsx: { runtime: "automatic", importSource: "areia/dom" } },
@@ -280,40 +281,40 @@ async function createSceneLoader(entryAbs: string): Promise<ViteDevServer> {
   });
 }
 
-async function loadSceneWith(server: ViteDevServer, entryAbs: string): Promise<AnyScene> {
-  if (!isSceneEntry(entryAbs)) {
-    throw new SceneEntryError(`entry must be a *.scene.tsx or *.scene.ts file: ${entryAbs}`);
+async function loadTimelineWith(server: ViteDevServer, entryAbs: string): Promise<AnyTimeline> {
+  if (!isTimelineEntry(entryAbs)) {
+    throw new TimelineEntryError(`entry must be a *.timeline.tsx or *.timeline.ts file: ${entryAbs}`);
   }
   const loaded: unknown = await server.ssrLoadModule(entryAbs);
   const candidate = typeof loaded === "object" && loaded !== null && "default" in loaded ? loaded.default : undefined;
-  if (!Video.isScene(candidate)) {
-    throw new SceneEntryError(
-      `default export is not a scene in ${entryAbs} (expected a Scene.define(...).make({...}) default export)`,
+  if (!Video.isTimeline(candidate)) {
+    throw new TimelineEntryError(
+      `default export is not a timeline in ${entryAbs} (expected a Timeline.define(...).make({...}) default export)`,
     );
   }
   return candidate;
 }
 
-async function loadScene(entryAbs: string): Promise<AnyScene> {
-  const server = await createSceneLoader(entryAbs);
+async function loadTimeline(entryAbs: string): Promise<AnyTimeline> {
+  const server = await createTimelineLoader(entryAbs);
   try {
-    return await loadSceneWith(server, entryAbs);
+    return await loadTimelineWith(server, entryAbs);
   } finally {
     await server.close();
   }
 }
 
-async function readPropsFile(propsPath: string): Promise<unknown> {
+async function readParamsFile(paramsPath: string): Promise<unknown> {
   let text: string;
   try {
-    text = await readFile(propsPath, "utf8");
+    text = await readFile(paramsPath, "utf8");
   } catch (error) {
-    fail("props", error instanceof Error ? error.message : String(error));
+    fail("params", error instanceof Error ? error.message : String(error));
   }
   try {
     return JSON.parse(text) as unknown;
   } catch (error) {
-    fail("props", error instanceof Error ? error.message : String(error));
+    fail("params", error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -343,14 +344,19 @@ function renderLayer(manifestPath: string, outPath: string): Layer.Layer<RenderJ
 
 async function freezeSnapshot(
   entry: string,
-  scene: AnyScene,
+  timeline: AnyTimeline,
   encoded: Snapshot["encoded"],
   destination: string,
 ): Promise<string> {
-  const def = scene["~areia"];
   const program = freezeEntry({
     entry: resolve(entry),
-    scene: { name: def.name, width: def.width, height: def.height, fps: def.fps, duration: def.duration },
+    timeline: {
+      name: timeline.name,
+      width: timeline.resolution.width,
+      height: timeline.resolution.height,
+      frameRate: timeline.frameRate,
+      duration: timeline.duration,
+    },
     encoded,
     destination: resolve(destination),
   });
@@ -380,25 +386,25 @@ async function manifestDigest(manifestPath: string): Promise<string> {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-async function runRender(entry: string, propsPath: string, out: string, replayDir: string): Promise<void> {
+async function runRender(entry: string, paramsPath: string, out: string, replayDir: string): Promise<void> {
   const outAbs = resolve(out);
   const replayAbs = resolve(replayDir);
   if (existsSync(outAbs)) fail("args", `output exists: ${out}`);
   if (existsSync(replayAbs)) fail("args", `replay directory exists: ${replayDir}`);
-  const rawProps = await readPropsFile(propsPath);
-  let scene: AnyScene;
+  const rawParams = await readParamsFile(paramsPath);
+  let timeline: AnyTimeline;
   try {
-    scene = await loadScene(resolve(entry));
+    timeline = await loadTimeline(resolve(entry));
   } catch (error: unknown) {
-    if (error instanceof SceneEntryError) fail(error.stage, error.message);
-    // Scene.define/make and Track.keyframes throw tagged errors while the module evaluates.
+    if (error instanceof TimelineEntryError) fail(error.stage, error.message);
+    // Timeline.define/make and keyframes validation throw tagged errors while the module evaluates.
     if (typeof error === "object" && error !== null && "_tag" in error) failTagged(error);
     fail("build", error instanceof Error ? error.message : String(error));
   }
-  const snapshot = await Effect.runPromise(Video.prepare(scene, rawProps)).catch((error: unknown): never =>
+  const snapshot = await Effect.runPromise(Video.prepare(timeline, rawParams)).catch((error: unknown): never =>
     failTagged(error),
   );
-  const manifestId = await freezeSnapshot(entry, scene, snapshot.encoded, replayAbs);
+  const manifestId = await freezeSnapshot(entry, timeline, snapshot.encoded, replayAbs);
   await mkdir(dirname(outAbs), { recursive: true });
   const finalPath = await runJob(manifestId, join(replayAbs, "render.json"), outAbs, { _tag: "Mp4" });
   process.stdout.write(`${finalPath}\n`);
@@ -409,21 +415,22 @@ async function runInspect(manifestPath: string, frame: number): Promise<void> {
   const frozen = await Effect.runPromise(loadFrozen(dir)).catch((error: unknown): never => failTagged(error));
   const inspection = frozen.Video.inspectAt(frozen.snapshot, frame);
   if (isFrameOutOfRange(inspection)) {
-    fail("frame", `frame ${frame} is outside 0..${frozen.manifest.scene.duration - 1}`);
+    fail("frame", `frame ${frame} is outside 0..${frozen.manifest.timeline.duration - 1}`);
   }
   process.stdout.write(
     `${JSON.stringify({
       frame: inspection.frame,
       time: inspection.time,
+      timecode: inspection.timecode,
       hash: inspection.hash,
-      cues: inspection.cues,
-      model: inspection.model,
-      tracks: inspection.tracks,
-      trackDetails: inspection.trackDetails,
+      markers: inspection.markers,
+      state: inspection.state,
+      keyframes: inspection.keyframes,
+      keyframeDetails: inspection.keyframeDetails,
       derived: inspection.derived,
-      simulations: inspection.simulations,
-      timeline: inspection.timeline,
-      children: inspection.children,
+      generators: inspection.generators,
+      markerIndex: inspection.markerIndex,
+      clips: inspection.clips,
     })}\n`,
   );
 }
@@ -433,7 +440,7 @@ async function runReplayPng(manifestPath: string, frame: number, out: string): P
   if (existsSync(outAbs)) fail("args", `output exists: ${out}`);
   const dir = dirname(resolve(manifestPath));
   const frozen = await Effect.runPromise(loadFrozen(dir)).catch((error: unknown): never => failTagged(error));
-  const duration = frozen.manifest.scene.duration;
+  const duration = frozen.manifest.timeline.duration;
   if (!Number.isSafeInteger(frame) || frame < 0 || frame >= duration) {
     fail("frame", `frame ${frame} out of range for ${duration} frames`);
   }
@@ -469,33 +476,33 @@ type SnapshotPayload =
 async function computeSnapshot(
   ssr: ViteDevServer,
   entryAbs: string,
-  propsAbs: string,
+  paramsAbs: string,
   revision: number,
 ): Promise<SnapshotPayload> {
   let raw: unknown;
   try {
-    raw = JSON.parse(await readFile(propsAbs, "utf8")) as unknown;
+    raw = JSON.parse(await readFile(paramsAbs, "utf8")) as unknown;
   } catch (error: unknown) {
-    return { revision, error: { stage: "props", message: error instanceof Error ? error.message : String(error) } };
+    return { revision, error: { stage: "params", message: error instanceof Error ? error.message : String(error) } };
   }
-  let scene: AnyScene;
+  let timeline: AnyTimeline;
   try {
-    scene = await loadSceneWith(ssr, entryAbs);
+    timeline = await loadTimelineWith(ssr, entryAbs);
   } catch (error: unknown) {
     return { revision, error: formatFailure(error) };
   }
   try {
-    const snapshot = await Effect.runPromise(Video.prepare(scene, raw));
+    const snapshot = await Effect.runPromise(Video.prepare(timeline, raw));
     return { revision, encoded: snapshot.encoded };
   } catch (error: unknown) {
     return { revision, error: formatFailure(error) };
   }
 }
 
-async function runDev(entry: string, propsPath: string, port: number): Promise<void> {
+async function runDev(entry: string, paramsPath: string, port: number): Promise<void> {
   const entryAbs = resolve(entry);
-  if (!isSceneEntry(entryAbs)) fail("args", `dev entry must be a *.scene.tsx or *.scene.ts file: ${entry}`);
-  const propsAbs = resolve(propsPath);
+  if (!isTimelineEntry(entryAbs)) fail("args", `dev entry must be a *.timeline.tsx or *.timeline.ts file: ${entry}`);
+  const paramsAbs = resolve(paramsPath);
   const clientPath = resolve(packageDir(), "src/preview/client.ts");
   const shellPath = resolve(packageDir(), "src/preview/shell.html");
   const previewPlugin = {
@@ -531,14 +538,14 @@ async function runDev(entry: string, propsPath: string, port: number): Promise<v
     );
     // Separate SSR loader for preparation: no StyleX document injection.
     const ssr: ViteDevServer = yield* Effect.acquireRelease(
-      Effect.promise(() => createSceneLoader(entryAbs)),
+      Effect.promise(() => createTimelineLoader(entryAbs)),
       (server) => Effect.promise(() => server.close()),
     );
     let revision = 0;
     let current: SnapshotPayload = { revision, error: { stage: "job", message: "preparing" } };
     const refresh = async (): Promise<void> => {
       revision += 1;
-      const next = await computeSnapshot(ssr, entryAbs, propsAbs, revision);
+      const next = await computeSnapshot(ssr, entryAbs, paramsAbs, revision);
       if (next.revision >= current.revision) current = next;
       try {
         clientServer.ws.send({ type: "custom", event: "areia:snapshot" });
@@ -553,12 +560,12 @@ async function runDev(entry: string, propsPath: string, port: number): Promise<v
     };
     ssr.watcher.on("change", onModuleChange);
     yield* Effect.addFinalizer(() => Effect.sync(() => ssr.watcher.off("change", onModuleChange)));
-    const propsDir = dirname(propsAbs);
-    const propsBase = basename(propsAbs);
-    const propsWatcher = watch(propsDir, (_event, filename) => {
-      if (filename === null || filename === propsBase) void refresh();
+    const paramsDir = dirname(paramsAbs);
+    const paramsBase = basename(paramsAbs);
+    const paramsWatcher = watch(paramsDir, (_event, filename) => {
+      if (filename === null || filename === paramsBase) void refresh();
     });
-    yield* Effect.addFinalizer(() => Effect.sync(() => propsWatcher.close()));
+    yield* Effect.addFinalizer(() => Effect.sync(() => paramsWatcher.close()));
     yield* Effect.acquireRelease(
       Effect.callback<Server, Error>((resume) => {
         const server = createServer((req, res) => {
@@ -612,10 +619,10 @@ async function main(argv: readonly string[]): Promise<void> {
     case "ArgsError":
       fail(parsed.stage, parsed.message);
     case "Dev":
-      await runDev(parsed.entry, parsed.props, parsed.port);
+      await runDev(parsed.entry, parsed.params, parsed.port);
       break;
     case "Render":
-      await runRender(parsed.entry, parsed.props, parsed.out, parsed.replayDir);
+      await runRender(parsed.entry, parsed.params, parsed.out, parsed.replayDir);
       break;
     case "Inspect":
       await runInspect(parsed.manifest, parsed.frame);

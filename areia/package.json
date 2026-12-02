@@ -53,7 +53,7 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "bun test",
-    "example": "bun src/cli.ts dev examples/release/release.scene.tsx --props examples/release/release.json"
+    "example": "bun src/cli.ts dev examples/release/release.timeline.tsx --params examples/release/release.json"
   },
   "engines": {
     "node": ">=24"

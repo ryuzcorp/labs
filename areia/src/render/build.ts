@@ -11,8 +11,8 @@ import type { Plugin } from "vite";
 import { build } from "vite";
 import { BuildFailed } from "./errors.ts";
 import { ManifestInvalid } from "./errors.ts";
-import type { AnyScene, Snapshot } from "../index.ts";
-import type { FrozenModule, RenderManifestV2 } from "./manifest.ts";
+import type { AnyTimeline, Snapshot } from "../index.ts";
+import type { FrozenModule, RenderManifestV3 } from "./manifest.ts";
 import {
   buildManifestObject,
   coerceFrozenModule,
@@ -28,15 +28,15 @@ const CHROMIUM_VERSION = "159.0.8154.6";
 
 export interface FreezeInput {
   readonly entry: string;
-  readonly scene: {
+  readonly timeline: {
     readonly name: string;
     readonly width: number;
     readonly height: number;
-    readonly fps: number;
+    readonly frameRate: number;
     readonly duration: number;
   };
   readonly encoded: {
-    readonly props: unknown;
+    readonly params: unknown;
     readonly prepared: Readonly<Record<string, unknown>>;
   };
   readonly destination: string;
@@ -45,7 +45,7 @@ export interface FreezeInput {
 export interface FreezeResult {
   readonly id: string;
   readonly directory: string;
-  readonly manifest: RenderManifestV2;
+  readonly manifest: RenderManifestV3;
   readonly htmlPath: string;
   readonly jsPath: string;
 }
@@ -117,7 +117,7 @@ function readFfmpegVersion(): string {
 }
 
 async function buildHeadlessBundle(
-  sceneAbs: string,
+  timelineAbs: string,
   bundleDir: string,
   pkgRoot: string,
   inRepoSource: boolean,
@@ -125,7 +125,7 @@ async function buildHeadlessBundle(
   const tmp = await mkdtemp(join(tmpdir(), "areia-headless-"));
   try {
     const entry = join(tmp, "entry.ts");
-    await writeFile(entry, `export { default } from ${JSON.stringify(sceneAbs)};\nexport { Video } from "areia";\n`);
+    await writeFile(entry, `export { default } from ${JSON.stringify(timelineAbs)};\nexport { Video } from "areia";\n`);
     await build({
       configFile: false,
       logLevel: "warn",
@@ -143,7 +143,7 @@ async function buildHeadlessBundle(
           entry,
           formats: ["es"],
           fileName: () => "headless.mjs",
-          // Scenes import CSS; headless evaluation never applies it, but lib mode must name the file.
+          // Timelines import CSS; headless evaluation never applies it, but lib mode must name the file.
           cssFileName: "headless",
         },
         rollupOptions: {
@@ -160,20 +160,20 @@ async function buildHeadlessBundle(
   }
 }
 
-function browserEntrySource(sceneAbs: string, stylexCssAbs: string): string {
+function browserEntrySource(timelineAbs: string, stylexCssAbs: string): string {
   return `/** @jsxImportSource areia/dom */
 import * as Effect from "effect/Effect";
-import scene from ${JSON.stringify(sceneAbs)};
+import timeline from ${JSON.stringify(timelineAbs)};
 import { Video } from "areia";
 import { mount } from "areia/dom";
 import ${JSON.stringify(stylexCssAbs)};
 
 const stage = document.getElementById("stage")!;
-const snapshot = Effect.runSync(Video.restore(scene, window.__areiaInput));
+const snapshot = Effect.runSync(Video.restore(timeline, window.__areiaInput));
 async function renderFrame(index: number): Promise<string> {
   const rendered = Video.render(snapshot, index) as {
     readonly node: unknown;
-    readonly state: { readonly hash: string };
+    readonly sample: { readonly hash: string };
     readonly _tag?: string;
   };
   if (typeof rendered._tag === "string") throw new Error(\`frame out of range: \${String(index)}\`);
@@ -183,7 +183,7 @@ async function renderFrame(index: number): Promise<string> {
   const { promise, resolve } = Promise.withResolvers<void>();
   requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   await promise;
-  return rendered.state.hash;
+  return rendered.sample.hash;
 }
 window.__areia = { renderFrame, ready: document.fonts.ready.then(() => undefined) };
 `;
@@ -205,7 +205,7 @@ function browserIndexHtml(width: number, height: number): string {
 }
 
 async function buildBrowserBundle(
-  sceneAbs: string,
+  timelineAbs: string,
   bundleDir: string,
   pkgRoot: string,
   inRepoSource: boolean,
@@ -214,7 +214,7 @@ async function buildBrowserBundle(
 ): Promise<void> {
   const tmp = await mkdtemp(join(tmpdir(), "areia-browser-"));
   try {
-    await writeFile(join(tmp, "entry.tsx"), browserEntrySource(sceneAbs, join(pkgRoot, "src/stylex.css")));
+    await writeFile(join(tmp, "entry.tsx"), browserEntrySource(timelineAbs, join(pkgRoot, "src/stylex.css")));
     await writeFile(join(tmp, "index.html"), browserIndexHtml(width, height));
     await build({
       configFile: false,
@@ -251,11 +251,11 @@ async function doFreeze(input: FreezeInput): Promise<FreezeResult> {
   try {
     await stat(entryAbs);
   } catch {
-    throw new BuildFailed({ message: `scene entry not found: ${input.entry}` });
+    throw new BuildFailed({ message: `timeline entry not found: ${input.entry}` });
   }
-  if (!/\.scene\.(tsx|ts)$/.test(entryAbs)) {
+  if (!/\.timeline\.(tsx|ts)$/.test(entryAbs)) {
     throw new BuildFailed({
-      message: `entry must be a *.scene.tsx or *.scene.ts module default-exporting a scene: ${input.entry}`,
+      message: `entry must be a *.timeline.tsx or *.timeline.ts module default-exporting a timeline: ${input.entry}`,
     });
   }
   // True when running from source (`src/render/`), so `areia/*` aliases resolve to `src/`.
@@ -263,12 +263,12 @@ async function doFreeze(input: FreezeInput): Promise<FreezeResult> {
   const areiaVersion = readPackageVersion(packageRoot);
   const playwrightVersion = readPlaywrightVersion(packageRoot);
   const ffmpegVersion = readFfmpegVersion();
-  const { scene, encoded } = input;
+  const { timeline, encoded } = input;
 
   const bundleDir = join(destination, "bundle");
   await mkdir(bundleDir, { recursive: true });
   await buildHeadlessBundle(entryAbs, bundleDir, packageRoot, inRepoSource);
-  await buildBrowserBundle(entryAbs, bundleDir, packageRoot, inRepoSource, scene.width, scene.height);
+  await buildBrowserBundle(entryAbs, bundleDir, packageRoot, inRepoSource, timeline.width, timeline.height);
 
   const headlessPath = join(bundleDir, "headless.mjs");
   // Dynamic import: the frozen bundle was just emitted by the headless build,
@@ -282,18 +282,18 @@ async function doFreeze(input: FreezeInput): Promise<FreezeResult> {
       message: error instanceof Error ? error.message : String(error),
     });
   }
-  let snapshot: Snapshot<AnyScene>;
+  let snapshot: Snapshot<AnyTimeline>;
   try {
-    snapshot = await Effect.runPromise(frozen.Video.restore(frozen.scene, encoded));
+    snapshot = await Effect.runPromise(frozen.Video.restore(frozen.timeline, encoded));
   } catch (error) {
     throw new BuildFailed({
       message: `frozen bundle restore failed: ${error instanceof Error ? error.message : String(error)}`,
     });
   }
   const checksums = frozen.Video.checksums(snapshot);
-  if (!Array.isArray(checksums) || checksums.length !== scene.duration || checksums.some((c) => typeof c !== "string")) {
+  if (!Array.isArray(checksums) || checksums.length !== timeline.duration || checksums.some((c) => typeof c !== "string")) {
     throw new BuildFailed({
-      message: `frozen bundle must checksum every frame: expected ${scene.duration} hashes`,
+      message: `frozen bundle must checksum every frame: expected ${timeline.duration} hashes`,
     });
   }
 
@@ -302,7 +302,7 @@ async function doFreeze(input: FreezeInput): Promise<FreezeResult> {
     rels.map(async (rel) => ({ path: `bundle/${rel}`, sha256: await hashBundleFile(bundleDir, rel) })),
   );
   const manifest = buildManifestObject({
-    scene: { name: scene.name, width: scene.width, height: scene.height, fps: scene.fps, duration: scene.duration },
+    timeline: { name: timeline.name, width: timeline.width, height: timeline.height, frameRate: timeline.frameRate, duration: timeline.duration },
     input: encoded,
     checksums,
     entries: { html: "bundle/index.html", js: "bundle/headless.mjs" },
@@ -323,10 +323,10 @@ async function doFreeze(input: FreezeInput): Promise<FreezeResult> {
       ffmpeg: ffmpegVersion,
       codec: "libx264",
       pixelFormat: "yuv420p",
-      fps: scene.fps,
-      width: scene.width,
-      height: scene.height,
-      frames: scene.duration,
+      frameRate: timeline.frameRate,
+      width: timeline.width,
+      height: timeline.height,
+      frames: timeline.duration,
     },
   });
   const { id } = await writeManifestFile(destination, manifest);

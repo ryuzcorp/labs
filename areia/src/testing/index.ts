@@ -1,8 +1,8 @@
 import * as Effect from "effect/Effect"
 import { FrameOutOfRange, Video } from "../index.ts"
-import type { AnyScene, FrameState, PrepareError, RequirementsOf, Snapshot } from "../index.ts"
-import type { CueTagOf as EnumCueTagOf } from "../dom/scene.ts"
-import { createRng } from "../simulation.ts"
+import type { AnyTimeline, FrameSample, PrepareError, RequirementsOf, Snapshot } from "../index.ts"
+import type { MarkerTagOf as EnumMarkerTagOf } from "../dom/timeline.ts"
+import { createRng } from "../generator.ts"
 import { asRecord, deepEqual, toJson } from "./equal.ts"
 import { describeLocator, elementText, Locator, queryAll } from "./locator.ts"
 import { shuffledOrder } from "./rng.ts"
@@ -11,13 +11,13 @@ export { Locator }
 
 type Phantom<S, K extends string> = S extends { readonly [P in K]?: infer V } ? Exclude<V, undefined> : never
 
-export type ModelOf<S> = Phantom<S, "~model">
+export type StateOf<S> = Phantom<S, "~state">
 
 export type DerivedOf<S> = Phantom<S, "~derived">
 
-export type TracksOf<S> = { readonly [K in keyof Phantom<S, "~tracks">]: number }
+export type KeyframesOf<S> = { readonly [K in keyof Phantom<S, "~keyframes">]: number }
 
-export type CueTagOf<S> = EnumCueTagOf<Phantom<S, "~cue">>
+export type MarkerTagOf<S> = EnumMarkerTagOf<Phantom<S, "~markers">>
 
 export class VideoAssertionError extends Error {
   constructor(message: string) {
@@ -26,54 +26,56 @@ export class VideoAssertionError extends Error {
   }
 }
 
-export interface Story<S = AnyScene> {
+export interface Story<S = AnyTimeline> {
   readonly frame: number
-  readonly state: FrameState
+  readonly sample: FrameSample
   readonly node: unknown
   seek(frame: number): Story<S>
   expectDerived(partial: Partial<DerivedOf<S>>): Story<S>
-  expectModel(partial: Partial<ModelOf<S>>): Story<S>
-  expectTracks(partial: Partial<TracksOf<S>>): Story<S>
-  expectCues(tags: readonly CueTagOf<S>[]): Story<S>
+  expectState(partial: Partial<StateOf<S>>): Story<S>
+  expectKeyframes(partial: Partial<KeyframesOf<S>>): Story<S>
+  expectMarkers(tags: readonly MarkerTagOf<S>[]): Story<S>
   expect(locator: Locator): {
     toExist(): Story<S>
     toHaveText(text: string): Story<S>
-    readonly not: { toExist(): Story<S> }
+    not: {
+      toExist(): Story<S>
+    }
   }
 }
 
-const renderStory = <S extends AnyScene>(snapshot: Snapshot<S>, frame: number): Story<S> => {
+const renderStory = <S extends AnyTimeline>(snapshot: Snapshot<S>, frame: number): Story<S> => {
   const rendered = Video.render(snapshot, frame)
   if (rendered instanceof FrameOutOfRange) {
-    const definition = snapshot.scene["~areia"]
+    const definition = snapshot.timeline["~areia"]
     throw new VideoAssertionError(
-      `frame ${frame} is out of range: scene "${definition.name}" runs frames 0..${definition.duration - 1} (duration ${definition.duration})`,
+      `frame ${frame} is out of range: timeline "${definition.name}" runs frames 0..${definition.duration - 1} (duration ${definition.duration})`,
     )
   }
-  const { state, node } = rendered
+  const { sample, node } = rendered
   const next = (): Story<S> => renderStory(snapshot, frame)
   const story: Story<S> = {
     frame,
-    state,
+    sample,
     node,
     seek: (target) => renderStory(snapshot, target),
     expectDerived: (partial) => {
-      assertPartial(frame, "expectDerived", state.derived, partial)
+      assertPartial(frame, "expectDerived", sample.derived, partial)
       return next()
     },
-    expectModel: (partial) => {
-      assertPartial(frame, "expectModel", state.model, partial)
+    expectState: (partial) => {
+      assertPartial(frame, "expectState", sample.state, partial)
       return next()
     },
-    expectTracks: (partial) => {
-      assertPartial(frame, "expectTracks", state.tracks, partial)
+    expectKeyframes: (partial) => {
+      assertPartial(frame, "expectKeyframes", sample.keyframes, partial)
       return next()
     },
-    expectCues: (tags) => {
-      const actual = state.cues.map((cue) => cue._tag)
+    expectMarkers: (tags) => {
+      const actual = sample.markers.map((marker) => marker._tag)
       if (actual.length !== tags.length || actual.some((tag, index) => tag !== tags[index])) {
         throw new VideoAssertionError(
-          `frame ${frame}: expectCues mismatch: expected ${toJson(tags)}, actual ${toJson(actual)}`,
+          `frame ${frame}: expectMarkers mismatch: expected ${toJson(tags)}, actual ${toJson(actual)}`,
         )
       }
       return next()
@@ -131,35 +133,35 @@ const assertPartial = (frame: number, expectation: string, actual: unknown, part
 }
 
 export const VideoStory = {
-  make: <S extends AnyScene>(
-    scene: S,
-    rawProps: unknown,
+  make: <S extends AnyTimeline>(
+    timeline: S,
+    rawParams: unknown,
   ): Effect.Effect<Story<S>, PrepareError, RequirementsOf<S>> =>
-    Effect.map(Video.prepare(scene, rawProps), (snapshot) => renderStory(snapshot, 0)),
+    Effect.map(Video.prepare(timeline, rawParams), (snapshot) => renderStory(snapshot, 0)),
 
-  check: <S extends AnyScene>(
-    scene: S,
-    rawProps: unknown,
+  check: <S extends AnyTimeline>(
+    timeline: S,
+    rawParams: unknown,
     options?: { runs?: number; seed?: string },
   ): Effect.Effect<void, VideoAssertionError | PrepareError, RequirementsOf<S>> =>
-    Effect.flatMap(Video.prepare(scene, rawProps), (snapshot) => {
+    Effect.flatMap(Video.prepare(timeline, rawParams), (snapshot) => {
       const expected = Video.checksums(snapshot)
       const runs = options?.runs ?? 25
       const seed = options?.seed ?? "videostory"
-      const name = snapshot.scene["~areia"].name
+      const name = snapshot.timeline["~areia"].name
       for (let run = 0; run < runs; run++) {
         const order = shuffledOrder(expected.length, createRng(`${name}/check/${seed}/${run}`))
         for (const frame of order) {
-          const state = Video.frameAt(snapshot, frame)
-          if (state instanceof FrameOutOfRange) {
+          const sample = Video.frameAt(snapshot, frame)
+          if (sample instanceof FrameOutOfRange) {
             return Effect.fail(
               new VideoAssertionError(`frame ${frame}: frame out of range during check (run ${run})`),
             )
           }
-          if (state.hash !== expected[frame]) {
+          if (sample.hash !== expected[frame]) {
             return Effect.fail(
               new VideoAssertionError(
-                `frame ${frame}: state hash mismatch on run ${run} (seed ${toJson(seed)}): expected ${toJson(expected[frame])}, actual ${toJson(state.hash)}`,
+                `frame ${frame}: state hash mismatch on run ${run} (seed ${toJson(seed)}): expected ${toJson(expected[frame])}, actual: ${toJson(sample.hash)}`,
               ),
             )
           }

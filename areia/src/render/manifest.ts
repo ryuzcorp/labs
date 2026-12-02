@@ -3,28 +3,28 @@ import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Context, Effect } from "effect";
-import type { AnyScene, Snapshot } from "../index.ts";
-import { isScene, type Video } from "../video.ts";
+import type { AnyTimeline, Snapshot } from "../index.ts";
+import { isTimeline, type Video } from "../video.ts";
 import type { BuildFailed } from "./errors.ts";
 import type { FreezeInput } from "./build.ts";
 import { ManifestInvalid } from "./errors.ts";
 
-export interface SceneMeta {
+export interface TimelineMeta {
   readonly name: string;
   readonly width: number;
   readonly height: number;
-  readonly fps: number;
+  readonly frameRate: number;
   readonly duration: number;
 }
 
 export interface ManifestInput {
-  readonly props: unknown;
+  readonly params: unknown;
   readonly prepared: Readonly<Record<string, unknown>>;
 }
 
-export interface RenderManifestV2 {
-  readonly version: 2;
-  readonly scene: SceneMeta;
+export interface RenderManifestV3 {
+  readonly version: 3;
+  readonly timeline: TimelineMeta;
   readonly input: ManifestInput;
   readonly checksums: readonly string[];
   readonly entries: { readonly html: string; readonly js: string };
@@ -45,7 +45,7 @@ export interface RenderManifestV2 {
     readonly ffmpeg: string;
     readonly codec: "libx264";
     readonly pixelFormat: "yuv420p";
-    readonly fps: number;
+    readonly frameRate: number;
     readonly width: number;
     readonly height: number;
     readonly frames: number;
@@ -86,17 +86,17 @@ function failInvalid(message: string): never {
 
 /** Manifest object with keys inserted in canonical (interface) order. */
 export function buildManifestObject(parts: {
-  readonly scene: RenderManifestV2["scene"];
-  readonly input: RenderManifestV2["input"];
-  readonly checksums: RenderManifestV2["checksums"];
-  readonly entries: RenderManifestV2["entries"];
-  readonly files: RenderManifestV2["files"];
-  readonly renderer: RenderManifestV2["renderer"];
-  readonly encoding: RenderManifestV2["encoding"];
-}): RenderManifestV2 {
+  readonly timeline: RenderManifestV3["timeline"];
+  readonly input: RenderManifestV3["input"];
+  readonly checksums: RenderManifestV3["checksums"];
+  readonly entries: RenderManifestV3["entries"];
+  readonly files: RenderManifestV3["files"];
+  readonly renderer: RenderManifestV3["renderer"];
+  readonly encoding: RenderManifestV3["encoding"];
+}): RenderManifestV3 {
   return {
-    version: 2,
-    scene: parts.scene,
+    version: 3,
+    timeline: parts.timeline,
     input: parts.input,
     checksums: parts.checksums,
     entries: parts.entries,
@@ -112,7 +112,7 @@ export function buildManifestObject(parts: {
  */
 export async function writeManifestFile(
   directory: string,
-  manifest: RenderManifestV2,
+  manifest: RenderManifestV3,
 ): Promise<{ readonly id: string; readonly manifestPath: string }> {
   const bytes = Buffer.from(JSON.stringify(manifest), "utf8");
   const id = sha256Hex(bytes);
@@ -122,7 +122,7 @@ export async function writeManifestFile(
 }
 
 interface VerifiedManifest {
-  readonly manifest: RenderManifestV2;
+  readonly manifest: RenderManifestV3;
   readonly directory: string;
 }
 
@@ -147,40 +147,40 @@ async function loadVerified(renderJsonPath: string): Promise<VerifiedManifest> {
   }
   const m = parsed as {
     readonly version?: unknown;
-    readonly scene?: unknown;
+    readonly timeline?: unknown;
     readonly input?: unknown;
     readonly checksums?: unknown;
     readonly entries?: unknown;
     readonly files?: unknown;
   };
-  if (m.version !== 2) {
+  if (m.version !== 3) {
     failInvalid(`unsupported manifest version: ${String(m.version)}`);
   }
-  const scene = m.scene as {
+  const timeline = m.timeline as {
     readonly name?: unknown;
     readonly width?: unknown;
     readonly height?: unknown;
-    readonly fps?: unknown;
+    readonly frameRate?: unknown;
     readonly duration?: unknown;
   } | null;
-  if (typeof scene !== "object" || scene === null) {
-    failInvalid(`manifest scene must be an object: ${renderJsonPath}`);
+  if (typeof timeline !== "object" || timeline === null) {
+    failInvalid(`manifest timeline must be an object: ${renderJsonPath}`);
   }
-  if (typeof scene.name !== "string" || scene.name === "") {
-    failInvalid(`manifest scene.name must be a non-empty string: ${renderJsonPath}`);
+  if (typeof timeline.name !== "string" || timeline.name === "") {
+    failInvalid(`manifest timeline.name must be a non-empty string: ${renderJsonPath}`);
   }
-  for (const key of ["width", "height", "fps", "duration"] as const) {
-    if (typeof scene[key] !== "number" || !Number.isFinite(scene[key])) {
-      failInvalid(`manifest scene.${key} must be a number: ${renderJsonPath}`);
+  for (const key of ["width", "height", "frameRate", "duration"] as const) {
+    if (typeof timeline[key] !== "number" || !Number.isFinite(timeline[key])) {
+      failInvalid(`manifest timeline.${key} must be a number: ${renderJsonPath}`);
     }
   }
-  const duration = scene.duration as number;
+  const duration = timeline.duration as number;
   if (!Number.isSafeInteger(duration) || duration < 0) {
-    failInvalid(`manifest scene.duration must be a nonnegative safe integer: ${renderJsonPath}`);
+    failInvalid(`manifest timeline.duration must be a nonnegative safe integer: ${renderJsonPath}`);
   }
-  const input = m.input as { readonly props?: unknown; readonly prepared?: unknown } | null;
-  if (typeof input !== "object" || input === null || !("props" in input)) {
-    failInvalid(`manifest input must be an object with props: ${renderJsonPath}`);
+  const input = m.input as { readonly params?: unknown; readonly prepared?: unknown } | null;
+  if (typeof input !== "object" || input === null || !("params" in input)) {
+    failInvalid(`manifest input must be an object with params: ${renderJsonPath}`);
   }
   if (typeof input.prepared !== "object" || input.prepared === null || Array.isArray(input.prepared)) {
     failInvalid(`manifest input.prepared must be an object: ${renderJsonPath}`);
@@ -190,7 +190,7 @@ async function loadVerified(renderJsonPath: string): Promise<VerifiedManifest> {
   }
   if (m.checksums.length !== duration) {
     failInvalid(
-      `manifest checksums length ${String(m.checksums.length)} does not match scene.duration ${String(duration)}: ${renderJsonPath}`,
+      `manifest checksums length ${String(m.checksums.length)} does not match timeline.duration ${String(duration)}: ${renderJsonPath}`,
     );
   }
   for (const checksum of m.checksums) {
@@ -261,7 +261,7 @@ async function loadVerified(renderJsonPath: string): Promise<VerifiedManifest> {
       failInvalid(`manifest hash mismatch: ${rel}`);
     }
   }
-  return { manifest: parsed as RenderManifestV2, directory };
+  return { manifest: parsed as RenderManifestV3, directory };
 }
 
 function asManifestInvalid(error: unknown, fallback: string): ManifestInvalid {
@@ -270,7 +270,7 @@ function asManifestInvalid(error: unknown, fallback: string): ManifestInvalid {
 }
 
 /**
- * Verify `render.json`: version, scene, input, checksums, entry listing, bundle
+ * Verify `render.json`: version, timeline, input, checksums, entry listing, bundle
  * containment (including symlink escape), and sha256 of every file. Never
  * imports bundled code.
  */
@@ -292,10 +292,10 @@ export function verifyDirectory(dir: string): Effect.Effect<VerifiedManifest, Ma
 export type FrozenVideoApi = typeof Video;
 
 export interface LoadedFrozen {
-  readonly manifest: RenderManifestV2;
-  readonly scene: AnyScene;
+  readonly manifest: RenderManifestV3;
+  readonly timeline: AnyTimeline;
   readonly Video: FrozenVideoApi;
-  readonly snapshot: Snapshot<AnyScene>;
+  readonly snapshot: Snapshot<AnyTimeline>;
 }
 
 const VIDEO_KEYS = ["restore", "checksums", "render", "frameAt", "inspectAt", "hash"] as const;
@@ -306,29 +306,29 @@ const isFrozenVideo = (value: unknown): value is FrozenVideoApi =>
   VIDEO_KEYS.every((key) => key in value && typeof Reflect.get(value, key) === "function");
 
 export interface FrozenModule {
-  readonly scene: AnyScene;
+  readonly timeline: AnyTimeline;
   readonly Video: FrozenVideoApi;
 }
 
-/** Narrow an imported frozen bundle to its scene and `Video` API. Throws ManifestInvalid. */
+/** Narrow an imported frozen bundle to its timeline and `Video` API. Throws ManifestInvalid. */
 export function coerceFrozenModule(mod: unknown, source: string): FrozenModule {
   if (typeof mod !== "object" || mod === null) {
     throw new ManifestInvalid({ message: `frozen bundle has no exports: ${source}` });
   }
-  const scene = "default" in mod ? mod.default : undefined;
-  if (!isScene(scene)) {
-    throw new ManifestInvalid({ message: `frozen bundle has no default scene export: ${source}` });
+  const timeline = "default" in mod ? mod.default : undefined;
+  if (!isTimeline(timeline)) {
+    throw new ManifestInvalid({ message: `frozen bundle has no default timeline export: ${source}` });
   }
   const video = "Video" in mod ? mod.Video : undefined;
   if (!isFrozenVideo(video)) {
     throw new ManifestInvalid({ message: `frozen bundle does not export the Video runtime: ${source}` });
   }
-  return { scene, Video: video };
+  return { timeline, Video: video };
 }
 
 /**
  * Verify `<dir>/render.json`, import its frozen `bundle/headless.mjs`, restore
- * the snapshot from the manifest input, and recompute every frame's state hash
+ * the snapshot from the manifest input, and recompute every frame's sample hash
  * with the frozen evaluator. Used by `inspect` and `replay`.
  */
 export function loadFrozen(dir: string): Effect.Effect<LoadedFrozen, ManifestInvalid> {
@@ -350,7 +350,7 @@ export function loadFrozen(dir: string): Effect.Effect<LoadedFrozen, ManifestInv
       try: () => coerceFrozenModule(mod, headlessPath),
       catch: (error) => asManifestInvalid(error, `invalid frozen bundle: ${headlessPath}`),
     });
-    const snapshot = yield* frozen.Video.restore(frozen.scene, verified.manifest.input).pipe(
+    const snapshot = yield* frozen.Video.restore(frozen.timeline, verified.manifest.input).pipe(
       Effect.mapError((error) => asManifestInvalid(error, `cannot restore frozen snapshot: ${headlessPath}`)),
     );
     const actual = yield* Effect.try({
@@ -361,10 +361,10 @@ export function loadFrozen(dir: string): Effect.Effect<LoadedFrozen, ManifestInv
     const drift = expected.findIndex((hash, frame) => actual[frame] !== hash);
     if (drift !== -1) {
       return yield* new ManifestInvalid({
-        message: `state hash mismatch at frame ${drift}: expected ${expected[drift]}, got ${String(actual[drift])}`,
+        message: `sample hash mismatch at frame ${drift}: expected ${expected[drift]}, got ${String(actual[drift])}`,
       });
     }
-    return { manifest: verified.manifest, scene: frozen.scene, Video: frozen.Video, snapshot };
+    return { manifest: verified.manifest, timeline: frozen.timeline, Video: frozen.Video, snapshot };
   });
 }
 
@@ -373,6 +373,6 @@ export class ManifestStore extends Context.Service<ManifestStore, {
     { readonly id: string; readonly manifestPath: string },
     BuildFailed | ManifestInvalid
   >;
-  readonly verify: (renderJsonPath: string) => Effect.Effect<RenderManifestV2, ManifestInvalid>;
-  readonly read: (dir: string) => Effect.Effect<RenderManifestV2, ManifestInvalid>;
+  readonly verify: (renderJsonPath: string) => Effect.Effect<RenderManifestV3, ManifestInvalid>;
+  readonly read: (dir: string) => Effect.Effect<RenderManifestV3, ManifestInvalid>;
 }>()("areia/ManifestStore") {}

@@ -1,18 +1,18 @@
 import { Effect, Schema } from "effect"
 import type { Layer } from "effect"
 import {
-  CueOutOfRange,
+  MarkerOutOfRange,
   FrameOutOfRange,
   InputInvalid,
   PreparationFailed,
-  PropsInvalid,
-  SceneInvalid,
+  ParamsInvalid,
+  TimelineInvalid,
 } from "./errors.ts"
-import type { CueRule, ScheduledCue } from "./cue.ts"
-import type { Track, TrackInspection } from "./track.ts"
+import type { MarkerRule, PlacedMarker } from "./marker.ts"
+import type { KeyframeCurve, KeyframeInspection } from "./keyframes.ts"
 import type { AnyPrepareService } from "./prepare.ts"
-import type { RngCheckpoint, SimulationSpec, StatefulRng } from "./simulation.ts"
-import { createRng } from "./simulation.ts"
+import type { RngCheckpoint, GeneratorSpec, StatefulRng } from "./generator.ts"
+import { createRng } from "./generator.ts"
 
 export type Json =
   | string
@@ -22,51 +22,61 @@ export type Json =
   | { readonly [key: string]: Json }
   | ReadonlyArray<Json>
 
-export type EvolvePatch<Model> = {
-  readonly [K in keyof Model]?: Model[K] | ((prev: Model[K]) => Model[K])
+export type EvolvePatch<State> = {
+  readonly [K in keyof State]?: State[K] | ((prev: State[K]) => State[K])
 }
 
-export interface Evolver<Model = unknown, Props = unknown, Prepared = Record<string, unknown>> {
-  readonly model: Model
+export interface Evolver<State = unknown, Params = unknown, Prepared = Record<string, unknown>> {
+  readonly state: State
   readonly frame: number
-  readonly props: Props
+  readonly params: Params
   readonly prepared: Prepared
-  readonly evolve: (patch: EvolvePatch<Model>) => Model
+  readonly evolve: (patch: EvolvePatch<State>) => State
 }
 
 export interface DeriveContext<
-  Props = unknown,
+  Params = unknown,
   Prepared = Record<string, unknown>,
-  Model = unknown,
-  Tracks extends Record<string, number> = Record<string, number>,
+  State = unknown,
+  Keyframes extends Record<string, number> = Record<string, number>,
 > {
-  readonly props: Props
+  readonly params: Params
   readonly prepared: Prepared
-  readonly model: Model
-  readonly tracks: Tracks
+  readonly state: State
+  readonly keyframes: Keyframes
   readonly frame: number
 }
 
 export interface ViewContext<
-  Props = unknown,
+  Params = unknown,
   Prepared = Record<string, unknown>,
-  Model = unknown,
-  Tracks extends Record<string, number> = Record<string, number>,
+  State = unknown,
+  Keyframes extends Record<string, number> = Record<string, number>,
   Derived = unknown,
-  Simulations = Record<string, unknown>,
-> extends DeriveContext<Props, Prepared, Model, Tracks> {
+  Generators = Record<string, unknown>,
+> extends DeriveContext<Params, Prepared, State, Keyframes> {
   readonly derived: Derived
-  readonly simulations: Simulations
+  readonly generators: Generators
 }
 
-export interface AnyScene {
-  readonly "~areia": SceneDefinition
+export interface AnyTimeline {
+  readonly "~areia": TimelineDefinition
+  readonly name: string
+  readonly resolution: { readonly width: number; readonly height: number }
+  readonly frameRate: number
+  readonly duration: number
 }
 
-/** Runtime check for a value produced by `Scene.define(...).make(...)` (a callable object). */
-export const isScene = (value: unknown): value is AnyScene => {
+/** Runtime check for a value produced by `Timeline.define(...).make(...)` (a callable object). */
+export const isTimeline = (value: unknown): value is AnyTimeline => {
   if (typeof value !== "function" && (typeof value !== "object" || value === null)) return false
   if (!("~areia" in value)) return false
+  if (!("name" in value) || typeof value.name !== "string") return false
+  if (!("resolution" in value) || typeof value.resolution !== "object" || value.resolution === null) return false
+  const resolution = value.resolution as { readonly width?: unknown; readonly height?: unknown }
+  if (typeof resolution.width !== "number" || typeof resolution.height !== "number") return false
+  if (!("frameRate" in value) || typeof value.frameRate !== "number") return false
+  if (!("duration" in value) || typeof value.duration !== "number") return false
   const def = value["~areia"]
   return (
     typeof def === "object" &&
@@ -80,32 +90,32 @@ export const isScene = (value: unknown): value is AnyScene => {
   )
 }
 
-export interface SceneDefinition {
+export interface TimelineDefinition {
   readonly name: string
   readonly width: number
   readonly height: number
-  readonly fps: number
+  readonly frameRate: number
   readonly duration: number
-  readonly props: Schema.Codec<unknown>
-  readonly model: Schema.Codec<unknown>
-  readonly cue: { readonly schema: Schema.Codec<unknown>; readonly tags: ReadonlyArray<string> }
-  readonly tracks: Readonly<Record<string, Track>>
+  readonly params: Schema.Codec<unknown>
+  readonly state: Schema.Codec<unknown>
+  readonly markers: { readonly schema: Schema.Codec<unknown>; readonly tags: ReadonlyArray<string> }
+  readonly keyframes: Readonly<Record<string, KeyframeCurve>>
   readonly prepares: Readonly<
     Record<
       string,
       {
         readonly service: AnyPrepareService &
           Effect.Effect<(args: never) => Effect.Effect<unknown, unknown, never>, never, unknown>
-        readonly args: (ctx: { readonly props: unknown }) => unknown
+        readonly args: (ctx: { readonly params: unknown }) => unknown
       }
     >
   >
-  readonly init: (ctx: { readonly props: unknown; readonly prepared: Record<string, unknown> }) => unknown
-  readonly script: (ctx: { readonly props: unknown; readonly prepared: Record<string, unknown> }) => ReadonlyArray<ScheduledCue>
-  readonly rules: ReadonlyArray<CueRule>
-  readonly evolve: Readonly<Record<string, (self: Evolver, cue: unknown) => unknown>>
+  readonly init: (ctx: { readonly params: unknown; readonly prepared: Record<string, unknown> }) => unknown
+  readonly placeMarkers: (ctx: { readonly params: unknown; readonly prepared: Record<string, unknown> }) => ReadonlyArray<PlacedMarker>
+  readonly rules: ReadonlyArray<MarkerRule>
+  readonly evolve: Readonly<Record<string, (self: Evolver, marker: unknown) => unknown>>
   readonly derive: (ctx: DeriveContext) => unknown
-  readonly simulations: Readonly<Record<string, SimulationSpec>>
+  readonly generators: Readonly<Record<string, GeneratorSpec>>
   readonly view: (ctx: ViewContext) => unknown
   readonly layer: Layer.Layer<unknown, never, never> | undefined
 }
@@ -115,58 +125,58 @@ export type RequirementsOf<S> = "~requirements" extends keyof S
   : never
   : never
 
-export interface Snapshot<Scene = AnyScene> {
-  readonly scene: Scene
-  readonly props: unknown
+export interface Snapshot<Timeline = AnyTimeline> {
+  readonly timeline: Timeline
+  readonly params: unknown
   readonly prepared: Record<string, unknown>
-  readonly encoded: { readonly props: Json; readonly prepared: Record<string, Json> }
-  readonly timeline: ReadonlyArray<TimelineCue>
+  readonly encoded: { readonly params: Json; readonly prepared: Record<string, Json> }
+  readonly markers: ReadonlyArray<IndexedMarker>
 }
 
-export interface TimelineCue {
+export interface IndexedMarker {
   readonly frame: number
-  readonly cue: { readonly _tag: string }
-  readonly source: "script" | "rule"
+  readonly marker: { readonly _tag: string }
+  readonly source: "placed" | "rule"
 }
 
-export interface FrameState {
+export interface FrameSample {
   readonly frame: number
   readonly time: number
-  readonly cues: ReadonlyArray<{ readonly _tag: string }>
-  readonly model: unknown
-  readonly tracks: Record<string, number>
+  readonly timecode: string
+  readonly markers: ReadonlyArray<{ readonly _tag: string }>
+  readonly state: unknown
+  readonly keyframes: Record<string, number>
   readonly derived: unknown
-  readonly simulations: Record<string, unknown>
+  readonly generators: Record<string, unknown>
   readonly hash: string
 }
 
-export interface ChildTrace {
+export interface ClipTrace {
   readonly name: string
-  readonly from: number
+  readonly start: number
   readonly localFrame: number
-  readonly cues: ReadonlyArray<string>
-  readonly model: unknown
-  readonly children: ReadonlyArray<ChildTrace>
+  readonly markers: ReadonlyArray<string>
+  readonly state: unknown
+  readonly clips: ReadonlyArray<ClipTrace>
 }
 
-export interface Inspection extends FrameState {
-  readonly trackDetails: Record<string, TrackInspection>
-  readonly timeline: ReadonlyArray<TimelineCue & { readonly fired: boolean }>
-  readonly children: ReadonlyArray<ChildTrace>
+export interface Inspection extends FrameSample {
+  readonly keyframeDetails: Record<string, KeyframeInspection>
+  readonly markerIndex: ReadonlyArray<IndexedMarker & { readonly fired: boolean }>
+  readonly clips: ReadonlyArray<ClipTrace>
 }
 
 export interface RenderResult {
   readonly node: unknown
-  readonly state: FrameState
-  readonly children: ReadonlyArray<ChildTrace>
+  readonly sample: FrameSample
+  readonly clips: ReadonlyArray<ClipTrace>
 }
 
-export interface RenderChildOptions<Props = unknown> {
-  readonly from: number
+export interface ClipPlacement<Params = unknown> {
+  readonly start: number
   readonly duration?: number | undefined
-  readonly props: Props
+  readonly params: Params
 }
-
 const messageOf = (error: unknown, fallback: string): string => {
   if (error instanceof Error && error.message.length > 0) return error.message
   if (typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string") {
@@ -235,80 +245,79 @@ export const hash = (value: unknown): string => {
   const [h1, h2] = mixHash(text)
   return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0")
 }
+const tagOf = (marker: unknown): string => {
+  if (typeof marker !== "object" || marker === null || !("_tag" in marker) || typeof marker._tag !== "string") {
+    throw new TimelineInvalid({ message: "marker values must be objects with a string _tag" })
+  }
+  return marker._tag
+}
 
 interface CompiledEntry {
   readonly frame: number
-  readonly cue: unknown
-  readonly source: "script" | "rule"
+  readonly marker: unknown
+  readonly source: "placed" | "rule"
   readonly order: number
 }
 
-const tagOf = (cue: unknown): string => {
-  if (typeof cue !== "object" || cue === null || !("_tag" in cue) || typeof cue._tag !== "string") {
-    throw new SceneInvalid({ message: "cue values must be objects with a string _tag" })
-  }
-  return cue._tag
-}
-
-const compileTimeline = (
-  def: SceneDefinition,
-  props: unknown,
+const compileMarkers = (
+  def: TimelineDefinition,
+  params: unknown,
   prepared: Record<string, unknown>,
-): TimelineCue[] => {
-  let script: ReadonlyArray<ScheduledCue>
+): IndexedMarker[] => {
+  let placed: ReadonlyArray<PlacedMarker>
   try {
-    script = def.script({ props, prepared })
+    placed = def.placeMarkers({ params, prepared })
   } catch (error) {
-    throw new SceneInvalid({ message: `script failed: ${messageOf(error, "unknown error")}` })
+    throw new TimelineInvalid({ message: `markers failed: ${messageOf(error, "unknown error")}` })
   }
-  const isCue = Schema.is(def.cue.schema)
+  const isMarker = Schema.is(def.markers.schema)
   const entries: CompiledEntry[] = []
   let order = 0
-  for (const item of script) {
+  for (const item of placed) {
     const frame = item.frame
     if (!Number.isSafeInteger(frame) || frame < 0 || frame >= def.duration) {
-      throw new CueOutOfRange({
-        message: `script cue for frame ${String(frame)} is outside [0, ${def.duration})`,
+      throw new MarkerOutOfRange({
+        message: `placed marker for frame ${String(frame)} is outside [0, ${def.duration})`,
         frame: typeof frame === "number" ? frame : Number.NaN,
       })
     }
-    if (!isCue(item.cue)) {
-      throw new SceneInvalid({ message: `script cue at frame ${frame} failed validation` })
+    if (!isMarker(item.marker)) {
+      throw new TimelineInvalid({ message: `placed marker at frame ${frame} failed validation` })
     }
-    entries.push({ frame, cue: item.cue, source: "script", order: order++ })
+    entries.push({ frame, marker: item.marker, source: "placed", order: order++ })
   }
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!
-    const tag = tagOf(entry.cue)
+    const tag = tagOf(entry.marker)
     for (const rule of def.rules) {
       if (rule.triggerTag !== tag) continue
       const target = entry.frame + rule.delay
       if (target >= def.duration) continue
       let produced: unknown
       try {
-        produced = rule.make(entry.cue)
+        produced = rule.make(entry.marker)
       } catch (error) {
-        throw new SceneInvalid({ message: `rule for "${rule.triggerTag}" failed: ${messageOf(error, "unknown error")}` })
+        throw new TimelineInvalid({ message: `rule for "${rule.triggerTag}" failed: ${messageOf(error, "unknown error")}` })
       }
       tagOf(produced)
-      if (!isCue(produced)) {
-        throw new SceneInvalid({ message: `rule for "${rule.triggerTag}" produced an invalid cue` })
+      if (!isMarker(produced)) {
+        throw new TimelineInvalid({ message: `rule for "${rule.triggerTag}" produced an invalid marker` })
       }
-      entries.push({ frame: target, cue: produced, source: "rule", order: order++ })
+      entries.push({ frame: target, marker: produced, source: "rule", order: order++ })
     }
   }
   entries.sort((a, b) => a.frame - b.frame || a.order - b.order)
-  return entries.map(({ frame, cue, source }) => ({ frame, cue: cue as { _tag: string }, source }))
+  return entries.map(({ frame, marker, source }) => ({ frame, marker: marker as { _tag: string }, source }))
 }
 
-const applyPatch = (model: unknown, patch: unknown): unknown => {
-  if (typeof model !== "object" || model === null) {
-    throw new SceneInvalid({ message: "evolve requires an object model" })
+const applyPatch = (state: unknown, patch: unknown): unknown => {
+  if (typeof state !== "object" || state === null) {
+    throw new TimelineInvalid({ message: "evolve requires an object state" })
   }
   if (typeof patch !== "object" || patch === null) {
-    throw new SceneInvalid({ message: "evolve patch must be an object" })
+    throw new TimelineInvalid({ message: "evolve patch must be an object" })
   }
-  const current = model as Record<string, unknown>
+  const current = state as Record<string, unknown>
   const next: Record<string, unknown> = { ...current }
   for (const key of Object.keys(patch)) {
     const change = (patch as Record<string, unknown>)[key]
@@ -317,33 +326,33 @@ const applyPatch = (model: unknown, patch: unknown): unknown => {
   return next
 }
 
-const foldModel = (
-  def: SceneDefinition,
-  props: unknown,
+const foldState = (
+  def: TimelineDefinition,
+  params: unknown,
   prepared: Record<string, unknown>,
-  timeline: ReadonlyArray<TimelineCue>,
+  markers: ReadonlyArray<IndexedMarker>,
   upto: number,
 ): unknown => {
-  let model: unknown
+  let state: unknown
   try {
-    model = def.init({ props, prepared })
+    state = def.init({ params, prepared })
   } catch (error) {
-    throw new SceneInvalid({ message: `init failed: ${messageOf(error, "unknown error")}` })
+    throw new TimelineInvalid({ message: `init failed: ${messageOf(error, "unknown error")}` })
   }
-  const isModel = Schema.is(def.model)
-  if (!isModel(model)) {
-    throw new SceneInvalid({ message: "init returned a model that failed validation" })
+  const isState = Schema.is(def.state)
+  if (!isState(state)) {
+    throw new TimelineInvalid({ message: "init returned a state that failed validation" })
   }
-  for (const entry of timeline) {
+  for (const entry of markers) {
     if (entry.frame > upto) break
-    const handler = def.evolve[entry.cue._tag]
+    const handler = def.evolve[entry.marker._tag]
     if (handler === undefined) continue
-    const cue = entry.cue
-    let current = model
+    const marker = entry.marker
+    let current = state
     const evolver: Evolver = {
-      model,
+      state,
       frame: entry.frame,
-      props,
+      params,
       prepared,
       evolve: (patch) => {
         current = applyPatch(current, patch)
@@ -352,43 +361,43 @@ const foldModel = (
     }
     let out: unknown
     try {
-      out = handler(evolver, cue)
+      out = handler(evolver, marker)
     } catch (error) {
-      throw new SceneInvalid({ message: `evolve for "${entry.cue._tag}" failed: ${messageOf(error, "unknown error")}` })
+      throw new TimelineInvalid({ message: `evolve for "${entry.marker._tag}" failed: ${messageOf(error, "unknown error")}` })
     }
-    model = out === undefined ? current : out
+    state = out === undefined ? current : out
   }
-  if (!isModel(model)) {
-    throw new SceneInvalid({ message: "evolve produced a model that failed validation" })
+  if (!isState(state)) {
+    throw new TimelineInvalid({ message: "evolve produced a state that failed validation" })
   }
-  return model
+  return state
 }
 
-interface SimCheckpoint {
+interface GenCheckpoint {
   readonly state: unknown
   readonly rng: RngCheckpoint
 }
 
-const simCaches = new WeakMap<object, Map<string, Map<number, SimCheckpoint>>>()
+const genCaches = new WeakMap<object, Map<string, Map<number, GenCheckpoint>>>()
 
-const simStateAt = (
+const genStateAt = (
   snapshotKey: object,
-  def: SceneDefinition,
-  simName: string,
+  def: TimelineDefinition,
+  genName: string,
   frame: number,
-  ctxBase: { readonly props: unknown; readonly prepared: Record<string, unknown>; readonly model: unknown; readonly tracks: Record<string, number> },
+  ctxBase: { readonly params: unknown; readonly prepared: Record<string, unknown>; readonly state: unknown; readonly keyframes: Record<string, number> },
 ): unknown => {
-  const spec = def.simulations[simName]!
+  const spec = def.generators[genName]!
   const every = spec.checkpointEvery ?? 30
-  let perSnapshot = simCaches.get(snapshotKey)
+  let perSnapshot = genCaches.get(snapshotKey)
   if (perSnapshot === undefined) {
     perSnapshot = new Map()
-    simCaches.set(snapshotKey, perSnapshot)
+    genCaches.set(snapshotKey, perSnapshot)
   }
-  let checkpoints = perSnapshot.get(simName)
+  let checkpoints = perSnapshot.get(genName)
   if (checkpoints === undefined) {
     checkpoints = new Map()
-    perSnapshot.set(simName, checkpoints)
+    perSnapshot.set(genName, checkpoints)
   }
   let state: unknown
   let rng: StatefulRng
@@ -401,16 +410,16 @@ const simStateAt = (
     const hit = checkpoints.get(best)!
     if (best === frame) return hit.state
     state = hit.state
-    rng = createRng(`${def.name}/${simName}/${String(spec.seed)}`)
+    rng = createRng(`${def.name}/${genName}/${String(spec.seed)}`)
     rng.load(hit.rng)
     start = best + 1
   } else {
     try {
-      state = spec.init({ props: ctxBase.props, prepared: ctxBase.prepared })
+      state = spec.init({ params: ctxBase.params, prepared: ctxBase.prepared })
     } catch (error) {
-      throw new SceneInvalid({ message: `simulation "${simName}" init failed: ${messageOf(error, "unknown error")}` })
+      throw new TimelineInvalid({ message: `generator "${genName}" init failed: ${messageOf(error, "unknown error")}` })
     }
-    rng = createRng(`${def.name}/${simName}/${String(spec.seed)}`)
+    rng = createRng(`${def.name}/${genName}/${String(spec.seed)}`)
     start = 0
   }
   for (let current = start; current <= frame; current++) {
@@ -418,13 +427,13 @@ const simStateAt = (
       state = spec.step(state, {
         frame: current,
         rng,
-        props: ctxBase.props,
+        params: ctxBase.params,
         prepared: ctxBase.prepared,
-        model: ctxBase.model,
-        tracks: ctxBase.tracks,
+        state: ctxBase.state,
+        keyframes: ctxBase.keyframes,
       })
     } catch (error) {
-      throw new SceneInvalid({ message: `simulation "${simName}" step failed at frame ${current}: ${messageOf(error, "unknown error")}` })
+      throw new TimelineInvalid({ message: `generator "${genName}" step failed at frame ${current}: ${messageOf(error, "unknown error")}` })
     }
     if (current % every === 0) {
       checkpoints.set(current, { state, rng: rng.save() })
@@ -433,115 +442,128 @@ const simStateAt = (
   return state
 }
 
-const frameStateAt = (snapshot: Snapshot, frame: number): FrameState => {
-  const def = snapshot.scene["~areia"]
-  const fired = snapshot.timeline.filter((entry) => entry.frame === frame).map((entry) => entry.cue)
-  const model = foldModel(def, snapshot.props, snapshot.prepared, snapshot.timeline, frame)
-  const tracks: Record<string, number> = {}
-  for (const key of Object.keys(def.tracks)) {
-    tracks[key] = def.tracks[key]!.sample(frame)
+/** Non-drop-frame timecode `HH:MM:SS:FF`; FF is `frame % frameRate`, zero-padded to 2 digits (or more when frameRate > 99). */
+const timecodeFor = (frame: number, frameRate: number): string => {
+  const ff = frame % frameRate
+  const totalSeconds = Math.floor(frame / frameRate)
+  const ss = totalSeconds % 60
+  const mm = Math.floor(totalSeconds / 60) % 60
+  const hh = Math.floor(totalSeconds / 3600)
+  const pad2 = (n: number): string => String(n).padStart(2, "0")
+  const ffWidth = Math.max(2, String(frameRate - 1).length)
+  return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}:${String(ff).padStart(ffWidth, "0")}`
+}
+
+const frameSampleAt = (snapshot: Snapshot, frame: number): FrameSample => {
+  const def = snapshot.timeline["~areia"]
+  const fired = snapshot.markers.filter((entry) => entry.frame === frame).map((entry) => entry.marker)
+  const state = foldState(def, snapshot.params, snapshot.prepared, snapshot.markers, frame)
+  const keyframes: Record<string, number> = {}
+  for (const key of Object.keys(def.keyframes)) {
+    keyframes[key] = def.keyframes[key]!.sample(frame)
   }
   let derived: unknown
   try {
-    derived = def.derive({ props: snapshot.props, prepared: snapshot.prepared, model, tracks, frame })
+    derived = def.derive({ params: snapshot.params, prepared: snapshot.prepared, state, keyframes, frame })
   } catch (error) {
-    throw new SceneInvalid({ message: `derive failed at frame ${frame}: ${messageOf(error, "unknown error")}` })
+    throw new TimelineInvalid({ message: `derive failed at frame ${frame}: ${messageOf(error, "unknown error")}` })
   }
-  const simulations: Record<string, unknown> = {}
-  for (const simName of Object.keys(def.simulations)) {
-    simulations[simName] = simStateAt(snapshot, def, simName, frame, {
-      props: snapshot.props,
+  const generators: Record<string, unknown> = {}
+  for (const genName of Object.keys(def.generators)) {
+    generators[genName] = genStateAt(snapshot, def, genName, frame, {
+      params: snapshot.params,
       prepared: snapshot.prepared,
-      model,
-      tracks,
+      state,
+      keyframes,
     })
   }
   return {
     frame,
-    time: frame / def.fps,
-    cues: fired,
-    model,
-    tracks,
+    time: frame / def.frameRate,
+    timecode: timecodeFor(frame, def.frameRate),
+    markers: fired,
+    state,
+    keyframes,
     derived,
-    simulations,
-    hash: hash({ frame, cues: fired, model, tracks, derived, simulations }),
+    generators,
+    hash: hash({ frame, markers: fired, state, keyframes, derived, generators }),
   }
 }
 
 interface RenderFrame {
   readonly frame: number
-  readonly traces: ChildTrace[]
+  readonly traces: ClipTrace[]
 }
 
 const renderStack: RenderFrame[] = []
 
-const childSnapshots = new WeakMap<SceneDefinition, Map<string, Snapshot>>()
+const clipSnapshots = new WeakMap<TimelineDefinition, Map<string, Snapshot>>()
 
-const childSnapshotFor = (child: AnyScene, props: unknown): Snapshot => {
+const clipSnapshotFor = (child: AnyTimeline, params: unknown): Snapshot => {
   const def = child["~areia"]
-  let byProps = childSnapshots.get(def)
-  if (byProps === undefined) {
-    byProps = new Map()
-    childSnapshots.set(def, byProps)
+  let byParams = clipSnapshots.get(def)
+  if (byParams === undefined) {
+    byParams = new Map()
+    clipSnapshots.set(def, byParams)
   }
-  const key = JSON.stringify(canonicalize(props)) ?? "null"
-  const hit = byProps.get(key)
+  const key = JSON.stringify(canonicalize(params)) ?? "null"
+  const hit = byParams.get(key)
   if (hit !== undefined) return hit
-  if (!Schema.is(def.props)(props)) {
-    throw new SceneInvalid({ message: `Invalid props for child scene "${def.name}"` })
+  if (!Schema.is(def.params)(params)) {
+    throw new TimelineInvalid({ message: `Invalid params for child timeline "${def.name}"` })
   }
-  let encodedProps: Json
+  let encodedParams: Json
   try {
-    encodedProps = toJsonValue(def.props, props)
+    encodedParams = toJsonValue(def.params, params)
   } catch (error) {
-    throw new SceneInvalid({ message: `Child scene "${def.name}" props are not JSON-encodable: ${messageOf(error, "unknown error")}` })
+    throw new TimelineInvalid({ message: `Child timeline "${def.name}" params are not JSON-encodable: ${messageOf(error, "unknown error")}` })
   }
-  const timeline = compileTimeline(def, props, {})
-  foldModel(def, props, {}, timeline, def.duration)
+  const markers = compileMarkers(def, params, {})
+  foldState(def, params, {}, markers, def.duration)
   const snapshot: Snapshot = {
-    scene: child,
-    props,
+    timeline: child,
+    params,
     prepared: {},
-    encoded: { props: encodedProps, prepared: {} },
-    timeline,
+    encoded: { params: encodedParams, prepared: {} },
+    markers,
   }
-  byProps.set(key, snapshot)
+  byParams.set(key, snapshot)
   return snapshot
 }
 
-export const renderChild = <S extends AnyScene>(scene: S, options: RenderChildOptions): unknown => {
+export const renderClip = <S extends AnyTimeline>(timeline: S, options: ClipPlacement): unknown => {
   const top = renderStack[renderStack.length - 1]
   if (top === undefined) {
-    throw new SceneInvalid({ message: "renderChild must be called during Video.render" })
+    throw new TimelineInvalid({ message: "renderClip must be called during Video.render" })
   }
-  const def = scene["~areia"]
+  const def = timeline["~areia"]
   if (Object.keys(def.prepares).length > 0) {
-    throw new SceneInvalid({ message: `Scene "${def.name}" has prepares and cannot be used as a child` })
+    throw new TimelineInvalid({ message: `Timeline "${def.name}" has prepares and cannot be used as a clip` })
   }
-  const from = options.from
-  if (!Number.isSafeInteger(from)) {
-    throw new SceneInvalid({ message: `child from must be a safe integer, got ${String(from)}` })
+  const start = options.start
+  if (!Number.isSafeInteger(start)) {
+    throw new TimelineInvalid({ message: `clip start must be a safe integer, got ${String(start)}` })
   }
   const requested = options.duration ?? def.duration
   if (!Number.isSafeInteger(requested) || requested <= 0) {
-    throw new SceneInvalid({ message: `child duration must be a positive safe integer, got ${String(requested)}` })
+    throw new TimelineInvalid({ message: `clip duration must be a positive safe integer, got ${String(requested)}` })
   }
   const effective = Math.min(requested, def.duration)
-  const local = top.frame - from
+  const local = top.frame - start
   if (local < 0 || local >= effective) return null
-  const snapshot = childSnapshotFor(scene, options.props)
-  const state = frameStateAt(snapshot, local)
+  const snapshot = clipSnapshotFor(timeline, options.params)
+  const sample = frameSampleAt(snapshot, local)
   const nested: RenderFrame = { frame: local, traces: [] }
   renderStack.push(nested)
   let node: unknown
   try {
     node = def.view({
-      props: snapshot.props,
+      params: snapshot.params,
       prepared: snapshot.prepared,
-      model: state.model,
-      tracks: state.tracks,
-      derived: state.derived,
-      simulations: state.simulations,
+      state: sample.state,
+      keyframes: sample.keyframes,
+      derived: sample.derived,
+      generators: sample.generators,
       frame: local,
     })
   } finally {
@@ -549,23 +571,23 @@ export const renderChild = <S extends AnyScene>(scene: S, options: RenderChildOp
   }
   top.traces.push({
     name: def.name,
-    from,
+    start,
     localFrame: local,
-    cues: state.cues.map((cue) => cue._tag),
-    model: state.model,
-    children: nested.traces,
+    markers: sample.markers.map((marker) => marker._tag),
+    state: sample.state,
+    clips: nested.traces,
   })
   return node
 }
 
-export type PrepareError = PropsInvalid | PreparationFailed | CueOutOfRange | SceneInvalid
+export type PrepareError = ParamsInvalid | PreparationFailed | MarkerOutOfRange | TimelineInvalid
 
-const prepareCore = (scene: AnyScene, rawProps: unknown): Effect.Effect<Snapshot, PrepareError, unknown> =>
+const prepareCore = (timeline: AnyTimeline, rawParams: unknown): Effect.Effect<Snapshot, PrepareError, unknown> =>
   Effect.gen(function* () {
-    const def = scene["~areia"]
-    const props = yield* Effect.try({
-      try: () => Schema.decodeUnknownSync(def.props)(rawProps),
-      catch: (error) => new PropsInvalid({ message: messageOf(error, "props failed validation") }),
+    const def = timeline["~areia"]
+    const params = yield* Effect.try({
+      try: () => Schema.decodeUnknownSync(def.params)(rawParams),
+      catch: (error) => new ParamsInvalid({ message: messageOf(error, "params failed validation") }),
     })
     const prepared: Record<string, unknown> = {}
     const encodedPrepared: Record<string, Json> = {}
@@ -573,7 +595,7 @@ const prepareCore = (scene: AnyScene, rawProps: unknown): Effect.Effect<Snapshot
       const entry = def.prepares[key]!
       const service = entry.service
       const rawArgs = yield* Effect.try({
-        try: () => entry.args({ props }),
+        try: () => entry.args({ params }),
         catch: (error) => new PreparationFailed({ message: `Preparation failed for lookup "${key}": ${messageOf(error, "args failed")}` }),
       })
       const args = yield* Effect.try({
@@ -600,52 +622,52 @@ const prepareCore = (scene: AnyScene, rawProps: unknown): Effect.Effect<Snapshot
       prepared[key] = roundTripped
       encodedPrepared[key] = encoded
     }
-    const encodedProps = yield* Effect.try({
-      try: () => toJsonValue(def.props, props),
-      catch: (error) => new PropsInvalid({ message: `props are not JSON-encodable: ${messageOf(error, "unknown error")}` }),
+    const encodedParams = yield* Effect.try({
+      try: () => toJsonValue(def.params, params),
+      catch: (error) => new ParamsInvalid({ message: `params are not JSON-encodable: ${messageOf(error, "unknown error")}` }),
     })
-    const timeline = yield* Effect.try({
-      try: () => compileTimeline(def, props, prepared),
+    const markers = yield* Effect.try({
+      try: () => compileMarkers(def, params, prepared),
       catch: (error) =>
-        error instanceof CueOutOfRange || error instanceof SceneInvalid
+        error instanceof MarkerOutOfRange || error instanceof TimelineInvalid
           ? error
-          : new SceneInvalid({ message: messageOf(error, "timeline failed") }),
+          : new TimelineInvalid({ message: messageOf(error, "markers failed") }),
     })
     yield* Effect.try({
-      try: () => foldModel(def, props, prepared, timeline, def.duration),
+      try: () => foldState(def, params, prepared, markers, def.duration),
       catch: (error) =>
-        error instanceof SceneInvalid ? error : new SceneInvalid({ message: messageOf(error, "evolve failed") }),
+        error instanceof TimelineInvalid ? error : new TimelineInvalid({ message: messageOf(error, "evolve failed") }),
     })
-    return { scene, props, prepared, encoded: { props: encodedProps, prepared: encodedPrepared }, timeline }
+    return { timeline, params, prepared, encoded: { params: encodedParams, prepared: encodedPrepared }, markers }
   })
 
-export const prepare = <S extends AnyScene>(
-  scene: S,
-  rawProps: unknown,
+export const prepare = <S extends AnyTimeline>(
+  timeline: S,
+  rawParams: unknown,
 ): Effect.Effect<Snapshot<S>, PrepareError, RequirementsOf<S>> => {
-  const def = scene["~areia"]
+  const def = timeline["~areia"]
   const provided = def.layer === undefined
-    ? prepareCore(scene, rawProps)
-    : Effect.provide(prepareCore(scene, rawProps), def.layer)
+    ? prepareCore(timeline, rawParams)
+    : Effect.provide(prepareCore(timeline, rawParams), def.layer)
   return provided as Effect.Effect<Snapshot<S>, PrepareError, RequirementsOf<S>>
 }
 
-export const restore = <S extends AnyScene>(
-  scene: S,
+export const restore = <S extends AnyTimeline>(
+  timeline: S,
   encoded: unknown,
-): Effect.Effect<Snapshot<S>, InputInvalid | CueOutOfRange, never> =>
+): Effect.Effect<Snapshot<S>, InputInvalid | MarkerOutOfRange, never> =>
   Effect.try({
     try: () => {
       if (typeof encoded !== "object" || encoded === null) {
-        throw new InputInvalid({ message: "encoded snapshot must be an object with props and prepared" })
+        throw new InputInvalid({ message: "encoded snapshot must be an object with params and prepared" })
       }
-      const record = encoded as { readonly props?: unknown; readonly prepared?: unknown }
-      const def = scene["~areia"]
-      let props: unknown
+      const record = encoded as { readonly params?: unknown; readonly prepared?: unknown }
+      const def = timeline["~areia"]
+      let params: unknown
       try {
-        props = fromJsonValue(def.props, record.props)
+        params = fromJsonValue(def.params, record.params)
       } catch (error) {
-        throw new InputInvalid({ message: `encoded props failed validation: ${messageOf(error, "unknown error")}` })
+        throw new InputInvalid({ message: `encoded params failed validation: ${messageOf(error, "unknown error")}` })
       }
       if (typeof record.prepared !== "object" || record.prepared === null) {
         throw new InputInvalid({ message: "encoded snapshot prepared must be an object" })
@@ -662,83 +684,83 @@ export const restore = <S extends AnyScene>(
           throw new InputInvalid({ message: `encoded prepared lookup "${key}" failed validation: ${messageOf(error, "unknown error")}` })
         }
       }
-      const timeline = compileTimeline(def, props, prepared)
+      const markers = compileMarkers(def, params, prepared)
       try {
-        foldModel(def, props, prepared, timeline, def.duration)
+        foldState(def, params, prepared, markers, def.duration)
       } catch (error) {
-        throw new InputInvalid({ message: `encoded snapshot produced an invalid model: ${messageOf(error, "unknown error")}` })
+        throw new InputInvalid({ message: `encoded snapshot produced an invalid state: ${messageOf(error, "unknown error")}` })
       }
       const snapshot: Snapshot<S> = {
-        scene,
-        props,
-        prepared,
-        encoded: { props: record.props as Json, prepared: preparedRecord as Record<string, Json> },
         timeline,
+        params,
+        prepared,
+        encoded: { params: record.params as Json, prepared: preparedRecord as Record<string, Json> },
+        markers,
       }
       return snapshot
     },
     catch: (error) =>
-      error instanceof CueOutOfRange || error instanceof InputInvalid
+      error instanceof MarkerOutOfRange || error instanceof InputInvalid
         ? error
         : new InputInvalid({ message: messageOf(error, "invalid encoded snapshot") }),
   })
 
-export const frameAt = <S extends AnyScene>(snapshot: Snapshot<S>, frame: number): FrameState | FrameOutOfRange => {
-  const def = snapshot.scene["~areia"]
+export const frameAt = <S extends AnyTimeline>(snapshot: Snapshot<S>, frame: number): FrameSample | FrameOutOfRange => {
+  const def = snapshot.timeline["~areia"]
   if (!Number.isSafeInteger(frame) || frame < 0 || frame >= def.duration) {
     return new FrameOutOfRange({ frame, duration: def.duration })
   }
-  return frameStateAt(snapshot, frame)
+  return frameSampleAt(snapshot, frame)
 }
 
-export const render = <S extends AnyScene>(snapshot: Snapshot<S>, frame: number): RenderResult | FrameOutOfRange => {
-  const def = snapshot.scene["~areia"]
+export const render = <S extends AnyTimeline>(snapshot: Snapshot<S>, frame: number): RenderResult | FrameOutOfRange => {
+  const def = snapshot.timeline["~areia"]
   if (!Number.isSafeInteger(frame) || frame < 0 || frame >= def.duration) {
     return new FrameOutOfRange({ frame, duration: def.duration })
   }
-  const state = frameStateAt(snapshot, frame)
+  const sample = frameSampleAt(snapshot, frame)
   const top: RenderFrame = { frame, traces: [] }
   renderStack.push(top)
   let node: unknown
   try {
     node = def.view({
-      props: snapshot.props,
+      params: snapshot.params,
       prepared: snapshot.prepared,
-      model: state.model,
-      tracks: state.tracks,
-      derived: state.derived,
-      simulations: state.simulations,
+      state: sample.state,
+      keyframes: sample.keyframes,
+      derived: sample.derived,
+      generators: sample.generators,
       frame,
     })
   } finally {
     renderStack.pop()
   }
-  return { node, state, children: top.traces }
+  return { node, sample, clips: top.traces }
 }
 
-export const inspectAt = <S extends AnyScene>(snapshot: Snapshot<S>, frame: number): Inspection | FrameOutOfRange => {
+export const inspectAt = <S extends AnyTimeline>(snapshot: Snapshot<S>, frame: number): Inspection | FrameOutOfRange => {
   const rendered = render(snapshot, frame)
   if (rendered instanceof FrameOutOfRange) return rendered
-  const def = snapshot.scene["~areia"]
-  const trackDetails: Record<string, TrackInspection> = {}
-  for (const key of Object.keys(def.tracks)) {
-    trackDetails[key] = def.tracks[key]!.inspect(frame)
+  const def = snapshot.timeline["~areia"]
+  const keyframeDetails: Record<string, KeyframeInspection> = {}
+  for (const key of Object.keys(def.keyframes)) {
+    keyframeDetails[key] = def.keyframes[key]!.inspect(frame)
   }
   return {
-    ...rendered.state,
-    trackDetails,
-    timeline: snapshot.timeline.map((entry) => ({ ...entry, fired: entry.frame === frame })),
-    children: rendered.children,
+    ...rendered.sample,
+    keyframeDetails,
+    markerIndex: snapshot.markers.map((entry) => ({ ...entry, fired: entry.frame <= frame })),
+    clips: rendered.clips,
   }
 }
 
-export const checksums = <S extends AnyScene>(snapshot: Snapshot<S>): ReadonlyArray<string> => {
-  const def = snapshot.scene["~areia"]
+export const checksums = <S extends AnyTimeline>(snapshot: Snapshot<S>): ReadonlyArray<string> => {
+  const def = snapshot.timeline["~areia"]
   const out: string[] = []
   for (let frame = 0; frame < def.duration; frame++) {
-    out.push(frameStateAt(snapshot, frame).hash)
+    out.push(frameSampleAt(snapshot, frame).hash)
   }
   return out
 }
 
-export const Video = { prepare, restore, frameAt, render, inspectAt, checksums, hash, renderChild, isScene }
+export const Video = { prepare, restore, frameAt, render, inspectAt, checksums, hash, renderClip, isTimeline }

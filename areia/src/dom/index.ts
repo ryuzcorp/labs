@@ -1,4 +1,4 @@
-export { Scene } from "./scene.ts"
+export { Timeline } from "./timeline.ts"
 export { mount, mountVNode } from "./mount.ts"
 export { Fragment } from "./jsx-runtime.ts"
 export type { VNode } from "./vnode.ts"

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { ManifestInvalid } from "../src/render/errors.ts";
 import { verifyDirectory } from "../src/render/manifest.ts";
-import type { RenderManifestV2 } from "../src/render/manifest.ts";
+import type { RenderManifestV3 } from "../src/render/manifest.ts";
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -23,10 +23,10 @@ function writeFakeBundle(dir: string, files: Record<string, string>, checksums: 
   const listed = Object.keys(files)
     .sort()
     .map((path) => ({ path, sha256: sha256Hex(readFileSync(join(dir, ...path.split("/")))) }));
-  const manifest: RenderManifestV2 = {
-    version: 2,
-    scene: { name: "test", width: 64, height: 64, fps: 30, duration: 2 },
-    input: { props: { hello: "world" }, prepared: {} },
+  const manifest: RenderManifestV3 = {
+    version: 3,
+    timeline: { name: "test", width: 64, height: 64, frameRate: 30, duration: 2 },
+    input: { params: { hello: "world" }, prepared: {} },
     checksums: [...checksums],
     entries: { html: "bundle/index.html", js: "bundle/headless.mjs" },
     files: listed,
@@ -46,7 +46,7 @@ function writeFakeBundle(dir: string, files: Record<string, string>, checksums: 
       ffmpeg: "ffmpeg version n9.1",
       codec: "libx264",
       pixelFormat: "yuv420p",
-      fps: 30,
+      frameRate: 30,
       width: 64,
       height: 64,
       frames: 2,
@@ -74,8 +74,10 @@ describe("manifest verify", () => {
   test("verifies a valid bundle", async () => {
     const dir = makeBundle();
     const verified = await Effect.runPromise(verifyDirectory(dir));
-    expect(verified.manifest.version).toBe(2);
-    expect(verified.manifest.scene.name).toBe("test");
+    expect(verified.manifest.version).toBe(3);
+    expect(verified.manifest.timeline.name).toBe("test");
+    expect(verified.manifest.timeline.frameRate).toBe(30);
+    expect(verified.manifest.encoding.frameRate).toBe(30);
     expect(verified.manifest.checksums).toHaveLength(2);
     expect(verified.directory).toBe(dir);
     expect(verified.manifest.entries.html).toBe("bundle/index.html");
@@ -124,13 +126,24 @@ describe("manifest verify", () => {
     const dir = makeBundle();
     rewriteManifest(dir, (raw) => ({ ...raw, checksums: ["ab".repeat(8)] }));
     const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
-    expect(failure).toBeInstanceOf(ManifestInvalid);
     expect(failure._tag).toBe("ManifestInvalid");
   });
 
   test("wrong version fails ManifestInvalid", async () => {
     const dir = makeBundle();
-    rewriteManifest(dir, (raw) => ({ ...raw, version: 1 }));
+    rewriteManifest(dir, (raw) => ({ ...raw, version: 2 }));
+    const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
+    expect(failure).toBeInstanceOf(ManifestInvalid);
+    expect(failure._tag).toBe("ManifestInvalid");
+  });
+
+  test("v2 timeline block name fails ManifestInvalid", async () => {
+    const dir = makeBundle();
+    rewriteManifest(dir, (raw) => {
+      const { timeline, ...rest } = raw;
+      const v2 = timeline as Record<string, unknown>;
+      return { ...rest, scene: { ...v2, fps: v2["frameRate"] } };
+    });
     const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
     expect(failure).toBeInstanceOf(ManifestInvalid);
     expect(failure._tag).toBe("ManifestInvalid");
