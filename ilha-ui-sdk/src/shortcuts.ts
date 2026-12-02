@@ -59,7 +59,8 @@ function useShortcut(
 }
 
 /**
- * The shortcut's text and `aria-keyshortcuts`, in the platform's names.
+ * The shortcut's text and `aria-keyshortcuts`, in the platform's names. The
+ * text is wrapped in a left-to-right isolate, like `formatShortcut`'s.
  * @stable
  */
 function useShortcutHint(keys: MaybeAccessor<string>) {

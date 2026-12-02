@@ -133,6 +133,12 @@ function FieldLabel(props: PartProps<"label", FieldState>) {
  */
 function FieldDescription(props: PartProps<"p", FieldDescriptionState>) {
   const described = context(DescribedContext)();
+  // Made once: each description keys its own part, so ids stay with their
+  // description.
+  const idBox = atom.lazy(() => `ilha-ui-sdk-${(nextFieldId += 1)}`, {
+    snapshot: false,
+  });
+  const made = idBox();
   if (!described) {
     return outside("description", "p", props);
   }
@@ -142,7 +148,7 @@ function FieldDescription(props: PartProps<"p", FieldDescriptionState>) {
   return usePart(
     owner,
     "description",
-    () => ({ id: props.id as string | undefined }),
+    () => ({ id: props.id as string | undefined, value: made }),
     props,
     "p",
   );
@@ -157,7 +163,7 @@ function FieldError(
   props: PartProps<"div", FieldErrorState> & FieldErrorProps,
 ) {
   const field = context(FieldContext)();
-  // Made once: only an error with `match` needs an id of its own.
+  // Made once: each error keys its own part, so ids stay with their error.
   const idBox = atom.lazy(() => `ilha-ui-sdk-${(nextFieldId += 1)}`, {
     snapshot: false,
   });
@@ -176,12 +182,12 @@ function FieldError(
       ? outside("error", "div", rest)
       : null;
   }
-  // Only an error with `match` needs an id of its own. One without takes the
-  // field's, which the control points at before the field binds.
+  // Each error is its own part, keyed by a made value. Core gives the first one
+  // that shows the id the control points at before the field binds.
   const made = idBox();
   const error = () => ({
-    id: (props.id as string | undefined) ??
-      (props.match === undefined ? undefined : made),
+    id: props.id as string | undefined,
+    value: made,
     match: props.match,
   });
   return usePart(field, "error", error, rest, "div");

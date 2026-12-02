@@ -13,12 +13,11 @@ import {
   type TokenInputTokenState,
 } from "@ui-sdk/core/token-input";
 import { renderStaticHtml } from "@ui-sdk/core/renderer";
-import { atom, context, createContext, mount, untrack, watch } from "ilha";
+import { atom, context, createContext, mount, unsafe, untrack, watch } from "ilha";
 import type { JSX } from "ilha/jsx-runtime";
 import { EditorContext } from "./editor-context.ts";
 import { joinField, useFieldControl } from "./field-context.ts";
 import {
-  childOf,
   omit,
   providePrimitive,
   usePart,
@@ -31,6 +30,12 @@ const TokenInputContext = createContext<PrimitiveHandle<
   typeof tokenInputPrimitive
 > | null>(null);
 const TokenContext = createContext<string | null>(null);
+// Islands mount into a fresh root, so ilha handles from the main island
+// can't cross into them. Custom tokens still work there: the host carries a
+// plain remove callback and the parts below fall back to plain elements.
+const TokenIslandContext = createContext<{
+  remove: () => void;
+} | null>(null);
 
 function useTokenInput() {
   const input = context(TokenInputContext)();
@@ -112,7 +117,12 @@ function TokenHosts(props: {
   return (
     <>
       {hosts().map((entry) => (
-        <TokenHost key={entry.id} entry={entry} renderToken={props.renderToken} />
+        <TokenHost
+          key={entry.id}
+          entry={entry}
+          renderToken={props.renderToken}
+          input={props.input}
+        />
       ))}
     </>
   );
@@ -121,13 +131,22 @@ function TokenHosts(props: {
 function TokenHost(props: {
   entry: { id: string; token: Token; host: HTMLElement };
   renderToken: (token: Token) => JSX.Element;
+  input: PrimitiveHandle<typeof tokenInputPrimitive>;
 }) {
   watch.once(() => {
     const token = untrack(() => props.entry.token);
+    const id = untrack(() => props.entry.id);
+    // Islands mount into a fresh root: ilha handles can't cross, but plain
+    // core calls can, so removal rides along as a callback.
+    const remove = () => {
+      props.input.api.removeToken(id);
+    };
     const release = mount(props.entry.host, () => (
-      <TokenContext.Provider value={props.entry.id}>
-        {props.renderToken(token)}
-      </TokenContext.Provider>
+      <TokenIslandContext.Provider value={{ remove }}>
+        <TokenContext.Provider value={props.entry.id}>
+          {props.renderToken(token)}
+        </TokenContext.Provider>
+      </TokenIslandContext.Provider>
     ));
     return () => release();
   });
@@ -150,13 +169,18 @@ function TokenInputEditor(
   const input = useTokenInput();
   const field = useFieldControl(props);
   const part = () => ({ placeholder: props.placeholder });
+  // The first value as markup, so the editor shows it before the core binds.
+  // `data-morph-preserve` then hands the subtree to the core: the core adopts
+  // this markup on bind and repaints it live, and Ilha's morph would
+  // otherwise strip the tokens it paints on every re-render (unlike Solid,
+  // which leaves undeclared children alone). Later value changes flow
+  // through the core alone; this markup is only the first paint.
   const html = renderStaticHtml(input.state.value, input.api.internal.describe);
-  const children = childOf(props);
   const own = {
     ...omit(props, "placeholder"),
-    innerHTML: html,
+    "data-morph-preserve": "children",
     get children() {
-      return children ?? null;
+      return unsafe(html);
     },
   };
   return usePart(input, "editor", part, joinField(field, own, "div"), "div");
@@ -167,9 +191,13 @@ function TokenInputEditor(
  * @stable
  */
 function TokenInputToken(props: PartProps<"span", TokenInputTokenState>) {
-  const input = useTokenInput();
+  const island = context(TokenIslandContext)();
   const id = useTokenId("TokenInputToken");
-  return usePart(input, "token", () => ({ id, token: id }), props, "span");
+  if (island === null) {
+    const input = useTokenInput();
+    return usePart(input, "token", () => ({ id, token: id }), props, "span");
+  }
+  return <span {...(props as Record<string, unknown>)} />;
 }
 
 /**
@@ -177,14 +205,36 @@ function TokenInputToken(props: PartProps<"span", TokenInputTokenState>) {
  * @stable
  */
 function TokenInputTokenRemove(props: PartProps<"span">) {
-  const input = useTokenInput();
+  const island = context(TokenIslandContext)();
   const id = useTokenId("TokenInputTokenRemove");
-  return usePart(
-    input,
-    "token-remove",
-    () => ({ id, token: id }),
-    props,
-    "span",
+  void id;
+  if (island === null) {
+    const input = useTokenInput();
+    return usePart(
+      input,
+      "token-remove",
+      () => ({ id, token: id }),
+      props,
+      "span",
+    );
+  }
+  const { onkeydown, ...rest } = props as Record<string, unknown> & {
+    onkeydown?: (event: KeyboardEvent) => void;
+  };
+  return (
+    <span
+      {...rest}
+      onclick={() => island.remove()}
+      onkeydown={(event: KeyboardEvent) => {
+        if (typeof onkeydown === "function") {
+          onkeydown(event);
+        }
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          island.remove();
+        }
+      }}
+    />
   );
 }
 

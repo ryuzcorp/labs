@@ -140,12 +140,16 @@ function Select<T = string, Multiple extends boolean | undefined = false>(
     }
   });
   // Written by a SelectContent among the children, while the children render.
+  // A plain flag carries it to the render that follows them (server and
+  // first paint too), and the atom to later mounts and unmounts.
+  let present = false;
   const hasContent = atom(false, { snapshot: false });
-  const setHasContent = (present: boolean) => {
-    if (hasContent() !== present) {
+  const setHasContent = (next: boolean) => {
+    if (present !== next) {
+      present = next;
       queueMicrotask(() => {
         try {
-          hasContent.set(present);
+          hasContent.set(next);
         } catch {
           // The select unmounted before the tick ran: the atom is gone with it.
         }
@@ -162,17 +166,26 @@ function Select<T = string, Multiple extends boolean | undefined = false>(
           <>
             <OwnContentContext.Provider value={{ register: setHasContent }}>
               {children as JSX.Element}
+              <SelectOwnContent
+                has={() => !!items() && !present && !hasContent()}
+              />
             </OwnContentContext.Provider>
-            {items() && !hasContent() ? (
-              <OwnContentContext.Provider value={null}>
-                <SelectContent />
-              </OwnContentContext.Provider>
-            ) : null}
             {formInputs(select, multiple)}
           </>
         ))}
       </ContainerContext.Provider>
     </SelectContext.Provider>
+  );
+}
+
+// A data select's own list, rendered after the children (whose content, if
+// any, registered first), so it shows only when there's none — on the
+// server and the first paint too, not just after a tick.
+function SelectOwnContent(props: { has: () => boolean }) {
+  return (
+    <OwnContentContext.Provider value={null}>
+      {props.has() ? <SelectContent /> : null}
+    </OwnContentContext.Provider>
   );
 }
 
@@ -301,14 +314,11 @@ function SelectContent(
     () => (props.container ?? fromRoot?.()) as PopupContainer,
   );
   void target;
+  // Register while the children render, so a following own-content part
+  // sees it on the server and the first paint too. Unregistered on unmount.
   const register = context(OwnContentContext)()?.register;
-  watch.once(() => {
-    if (register) {
-      queueMicrotask(() => register(true));
-      return () => register(false);
-    }
-    return () => {};
-  });
+  register?.(true);
+  watch.once(() => () => register?.(false));
   const content = () => ({
     side: props.side,
     align: props.align,

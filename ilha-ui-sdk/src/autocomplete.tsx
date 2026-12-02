@@ -50,9 +50,11 @@ const AutocompleteContext = createContext<PrimitiveHandle<
 > | null>(null);
 // Where an AutocompleteContent among the autocomplete's children says it's
 // there, so a data autocomplete renders its own list only when there's none.
-const OwnContentContext = createContext<((present: boolean) => void) | null>(
-  null,
-);
+// Wrapped in an object: Ilha atoms treat a provided function as an updater,
+// so a bare setter would be called on provide.
+const OwnContentContext = createContext<{
+  register: (present: boolean) => void;
+} | null>(null);
 
 function useAutocomplete() {
   const autocomplete = context(AutocompleteContext)();
@@ -82,12 +84,20 @@ function Autocomplete(props: AutocompleteProps) {
     name: props.name ?? field?.name(),
   }));
   useControllerEntry(() => props.controller, autocomplete);
-  // Written by an AutocompleteContent among the children, while the children render.
+  // Written by an AutocompleteContent among the children, while the children
+  // render. A plain flag carries it to the render that follows them (server
+  // and first paint too), and the atom to later mounts and unmounts.
+  let present = false;
   const hasContent = atom(false, { snapshot: false });
-  const setHasContent = (present: boolean) => {
-    if (hasContent() !== present) {
+  const setHasContent = (next: boolean) => {
+    if (present !== next) {
+      present = next;
       queueMicrotask(() => {
-        hasContent.set(present);
+        try {
+          hasContent.set(next);
+        } catch {
+          // The autocomplete unmounted before the tick ran: the atom is gone with it.
+        }
       });
     }
   };
@@ -97,17 +107,26 @@ function Autocomplete(props: AutocompleteProps) {
     <AutocompleteContext.Provider value={autocomplete}>
       {providePrimitive(autocomplete, () => (
         <>
-          <OwnContentContext.Provider value={setHasContent}>
+          <OwnContentContext.Provider value={{ register: setHasContent }}>
             {children as JSX.Element}
+            <AutocompleteOwnContent
+              has={() => !!items && !present && !hasContent()}
+            />
           </OwnContentContext.Provider>
-          {items && !hasContent() ? (
-            <OwnContentContext.Provider value={null}>
-              <AutocompleteContent />
-            </OwnContentContext.Provider>
-          ) : null}
         </>
       ))}
     </AutocompleteContext.Provider>
+  );
+}
+
+// A data autocomplete's own list, rendered after the children (whose content,
+// if any, registered first), so it shows only when there's none — on the
+// server and the first paint too, not just after a tick.
+function AutocompleteOwnContent(props: { has: () => boolean }) {
+  return (
+    <OwnContentContext.Provider value={null}>
+      {props.has() ? <AutocompleteContent /> : null}
+    </OwnContentContext.Provider>
   );
 }
 
@@ -153,14 +172,11 @@ function AutocompleteContent(
   props: PartProps<"div", AutocompleteContentState> & AutocompleteContentProps,
 ) {
   const autocomplete = useAutocomplete();
-  const register = context(OwnContentContext)();
-  watch.once(() => {
-    if (register) {
-      queueMicrotask(() => register(true));
-      return () => register(false);
-    }
-    return () => {};
-  });
+  // Register while the children render, so a following own-content part
+  // sees it on the server and the first paint too. Unregistered on unmount.
+  const register = context(OwnContentContext)()?.register;
+  register?.(true);
+  watch.once(() => () => register?.(false));
   const content = () => ({
     align: props.align,
     alignOffset: props.alignOffset,
@@ -360,6 +376,7 @@ export type {
   AutocompleteStatusState,
   AutocompleteSubmitDetails,
   AutocompleteTriggerState,
+  AutocompleteValueChangeDetails,
   AutocompleteValueChangeReason,
   ListAnnouncement,
   ListData,

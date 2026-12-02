@@ -302,8 +302,9 @@ describe("Listbox", () => {
       />
     ));
     await ui.settled();
-    // One text form-input plus one hidden input per value.
-    expect(ui.queryAll("input").length).toBe(3);
+    // One text form-input (a textarea, so Enter submits the form) plus one
+    // hidden input per value.
+    expect(ui.queryAll("input,textarea").length).toBe(3);
     expect(ui.queryAll('input[type="hidden"]').length).toBe(2);
     ui.unmount();
   });

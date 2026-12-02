@@ -68,12 +68,16 @@ const parts = createParts(comboboxPrimitive, {
 const ComboboxContext = createContext<PrimitiveHandle<
   typeof comboboxPrimitive
 > | null>(null);
-const ChipContext = createContext<(() => unknown) | null>(null);
+// The selected value a chip's remove button belongs to. Wrapped in an
+// object: Ilha atoms treat a provided function as an updater, so a bare
+// getter would be called on provide.
+const ChipContext = createContext<{ chip: () => unknown } | null>(null);
 // Where a ComboboxContent among the combobox's children says it's there, so a
-// data combobox renders its own list only when there's none.
-const OwnContentContext = createContext<((present: boolean) => void) | null>(
-  null,
-);
+// data combobox renders its own list only when there's none. Wrapped in an
+// object for the same reason as `ChipContext`.
+const OwnContentContext = createContext<{
+  register: (present: boolean) => void;
+} | null>(null);
 
 function useCombobox() {
   const combobox = context(ComboboxContext)();
@@ -125,12 +129,20 @@ function Combobox<T = string, Multiple extends boolean | undefined = false>(
     name: props.name ?? field?.name(),
   }));
   useControllerEntry(() => props.controller, combobox);
-  // Written by a ComboboxContent among the children, while the children render.
+  // Written by a ComboboxContent among the children, while the children
+  // render. A plain flag carries it to the render that follows them (server
+  // and first paint too), and the atom to later mounts and unmounts.
+  let present = false;
   const hasContent = atom(false, { snapshot: false });
-  const setHasContent = (present: boolean) => {
-    if (hasContent() !== present) {
+  const setHasContent = (next: boolean) => {
+    if (present !== next) {
+      present = next;
       queueMicrotask(() => {
-        hasContent.set(present);
+        try {
+          hasContent.set(next);
+        } catch {
+          // The combobox unmounted before the tick ran: the atom is gone with it.
+        }
       });
     }
   };
@@ -141,14 +153,12 @@ function Combobox<T = string, Multiple extends boolean | undefined = false>(
     <ComboboxContext.Provider value={combobox}>
       {providePrimitive(combobox, () => (
         <>
-          <OwnContentContext.Provider value={setHasContent}>
+          <OwnContentContext.Provider value={{ register: setHasContent }}>
             {children as JSX.Element}
+            <ComboboxOwnContent
+              has={() => !!items && !present && !hasContent()}
+            />
           </OwnContentContext.Provider>
-          {items && !hasContent() ? (
-            <OwnContentContext.Provider value={null}>
-              <ComboboxContent />
-            </OwnContentContext.Provider>
-          ) : null}
           {formInputs(combobox, multiple)}
         </>
       ))}
@@ -156,8 +166,21 @@ function Combobox<T = string, Multiple extends boolean | undefined = false>(
   );
 }
 
+// A data combobox's own list, rendered after the children (whose content, if
+// any, registered first), so it shows only when there's none — on the
+// server and the first paint too, not just after a tick.
+function ComboboxOwnContent(props: { has: () => boolean }) {
+  return (
+    <OwnContentContext.Provider value={null}>
+      {props.has() ? <ComboboxContent /> : null}
+    </OwnContentContext.Provider>
+  );
+}
+
 // The hidden inputs that take part in a form for the combobox: one for the
-// value, or one more per value with `multiple`.
+// value, or one more per value with `multiple`. The value's field is a
+// `<textarea>`, not an `<input>`: a text input would stop Enter in the form's
+// one text field from submitting a form without a submit button.
 function formInputs(
   handle: PrimitiveHandle<typeof comboboxPrimitive>,
   multiple: () => boolean | undefined,
@@ -168,7 +191,7 @@ function formInputs(
     : [];
   return (
     <>
-      <input {...input} />
+      <textarea {...input} />
       {multiple()
         ? keys.map((key) => {
           const hidden = handle.slot("value-input", () => ({
@@ -218,14 +241,11 @@ function ComboboxContent(
   props: PartProps<"div", ComboboxContentState> & ComboboxContentProps,
 ) {
   const combobox = useCombobox();
-  const register = context(OwnContentContext)();
-  watch.once(() => {
-    if (register) {
-      queueMicrotask(() => register(true));
-      return () => register(false);
-    }
-    return () => {};
-  });
+  // Register while the children render, so a following own-content part
+  // sees it on the server and the first paint too. Unregistered on unmount.
+  const register = context(OwnContentContext)()?.register;
+  register?.(true);
+  watch.once(() => () => register?.(false));
   const content = () => ({
     align: props.align,
     alignOffset: props.alignOffset,
@@ -540,7 +560,7 @@ function ComboboxChip<T = string>(
     },
   };
   return (
-    <ChipContext.Provider value={() => props.value}>
+    <ChipContext.Provider value={{ chip: () => props.value }}>
       {usePart(combobox, "chip", part, rest, "div")}
     </ChipContext.Provider>
   );
@@ -553,7 +573,7 @@ function ComboboxChip<T = string>(
 function ComboboxChipRemove(props: PartProps<"button", ComboboxClearState>) {
   const combobox = useCombobox();
   usePlugin(combobox, comboboxChips);
-  const chip = context(ChipContext)();
+  const chip = context(ChipContext)()?.chip;
   if (!chip) {
     throw new Error("<ComboboxChipRemove> must be used inside <ComboboxChip>.");
   }

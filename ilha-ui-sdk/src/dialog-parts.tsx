@@ -162,12 +162,14 @@ function createDialogParts(primitive: typeof dialogPrimitive, name: string) {
       initialFocus: props.initialFocus,
       finalFocus: props.finalFocus,
       keepMounted: props.keepMounted,
+      inline: props.inline,
     });
     const rest = omit(
       props,
       "initialFocus",
       "finalFocus",
       "keepMounted",
+      "inline",
       "container",
     );
     const open = dialog.present("content", content);

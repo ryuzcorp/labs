@@ -5,6 +5,8 @@
 // the user typed. On the client the core-written `value` becomes
 // `defaultValue`, so re-renders keep the user's text; on the server it stays
 // `value` for the first paint.
+import type { ChangeDetails } from "@ui-sdk/core";
+import type { InputValueChangeReason } from "@ui-sdk/core/input";
 import { h, untrack } from "ilha";
 import type { useFieldControl } from "./field-context.ts";
 import type { PartProps } from "./primitive.ts";
@@ -60,6 +62,37 @@ function valueProps(
   };
 }
 
+// A controlled value the parent kept goes back once the change settles, as in
+// React. It goes to the field, never to the change's event target, which can
+// be a button that cleared it. `value` must read the parent's latest value:
+// re-renders land (through a microtask) before this writeback, so callers
+// pass a cell their render refreshes, not the render's own props.
+function keepControlled(
+  value: () => string | undefined,
+  control: () => HTMLInputElement | HTMLTextAreaElement | undefined,
+  onValueChange: () =>
+    | ((value: string, details: ChangeDetails<InputValueChangeReason>) => void)
+    | undefined,
+) {
+  return (next: string, details: ChangeDetails<InputValueChangeReason>) => {
+    onValueChange()?.(next, details);
+    // Mid-composition the IME owns the text, and its last change comes after.
+    if (
+      details.canceled ||
+      (details.event as InputEvent | undefined)?.isComposing
+    ) {
+      return;
+    }
+    queueMicrotask(() => {
+      const el = control();
+      const kept = untrack(value);
+      if (el && kept !== undefined && el.value !== kept) {
+        el.value = kept;
+      }
+    });
+  };
+}
+
 // A text element's props: the field's name over the author's, with the
 // value wiring above.
 function elementProps(
@@ -111,6 +144,7 @@ export {
   controlProps,
   defaultValueProps,
   elementProps,
+  keepControlled,
   startingText,
   valueProps,
   type Native,

@@ -58,6 +58,7 @@ function Carousel(props: CarouselOptions & PartProps<"div", CarouselState>) {
     debug: props.debug,
     defaultPage: props.defaultPage,
     defaultPlaying: props.defaultPlaying,
+    disabled: props.disabled,
     drag: props.drag,
     dragFree: props.dragFree,
     interval: props.interval,
@@ -88,6 +89,7 @@ function Carousel(props: CarouselOptions & PartProps<"div", CarouselState>) {
     "skipSnaps",
     "dragFree",
     "drag",
+    "disabled",
     "controller",
     "debug",
   );

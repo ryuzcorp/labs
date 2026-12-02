@@ -41,6 +41,10 @@ type InputProps = Partial<
     | "aria-labelledby"
     | "aria-describedby"
     | "aria-invalid"
+    | "aria-busy"
+    | "aria-required"
+    | "aria-errormessage"
+    | "aria-details"
   >
 >;
 
@@ -51,6 +55,10 @@ const named = [
   "aria-labelledby",
   "aria-describedby",
   "aria-invalid",
+  "aria-busy",
+  "aria-required",
+  "aria-errormessage",
+  "aria-details",
 ] as const;
 
 // Core writes the text of the control itself (see the module header): the
@@ -68,8 +76,8 @@ function defaultValueProps(
 
 /**
  * The root: the slots, and the one real input over them. `id`, `autofocus`
- * and the `aria-*` naming props go to that input.
- * @stable
+ * and the `aria-*` props for a field, like `aria-label`, `aria-invalid` and
+ * `aria-busy`, go to that input.
  */
 function OTPInput(
   props: OTPInputOptions & InputProps & DivProps<OTPInputState>,

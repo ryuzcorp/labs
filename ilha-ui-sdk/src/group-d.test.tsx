@@ -52,7 +52,13 @@ import { TimeInput } from "./time-input.tsx";
 import { Timeline, TimelineItem, TimelineMarker } from "./timeline.tsx";
 import { Region, ToastRegion } from "./toast-parts.tsx";
 import { OverlayHost } from "./overlays.tsx";
-import { TokenInput, TokenInputEditor } from "./token-input.tsx";
+import {
+  TokenInput,
+  TokenInputEditor,
+  TokenInputToken,
+  TokenInputTokenRemove,
+  fromText,
+} from "./token-input.tsx";
 import { Toggle } from "./toggle.tsx";
 import {
   Toolbar,
@@ -326,6 +332,38 @@ describe("TokenInput", () => {
     ));
     await ui.settled();
     expect(ui.text()).not.toContain("undefined");
+    expect(ui.query('[contenteditable]') !== null).toBe(true);
+    ui.unmount();
+  });
+
+  test("renderToken islands render without throwing", async () => {
+    // Custom tokens mount into one island per host, outside the main island,
+    // so TokenInputToken parts fall back to plain elements there instead of
+    // reading the main island's context (ILHA003). Token paint itself needs
+    // layout and is covered by the sink example, not happy-dom.
+    const codec = {
+      format: (token: { label: string }) => token.label,
+      escape: (text: string) => text,
+      parse: (text: string) => [
+        { type: "tag", value: text, label: text },
+      ],
+    };
+    const ui = render(() => (
+      <TokenInput
+        value={fromText("A B", codec)}
+        codec={codec}
+        renderToken={(token) => (
+          <TokenInputToken>
+            {token.label}
+            <TokenInputTokenRemove aria-label="Remove" />
+          </TokenInputToken>
+        )}
+      >
+        <TokenInputEditor placeholder="Add" />
+      </TokenInput>
+    ));
+    await ui.settled();
+    await ui.settled();
     expect(ui.query('[contenteditable]') !== null).toBe(true);
     ui.unmount();
   });

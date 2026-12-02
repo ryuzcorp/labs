@@ -12,8 +12,9 @@ import {
   type InputOptions,
   type InputState,
 } from "@ui-sdk/core/input";
-import { untrack } from "ilha";
+import { atom, untrack } from "ilha";
 import { joinField, useFieldControl } from "./field-context.ts";
+import { keepControlled } from "./text-control.tsx";
 import {
   createParts,
   omit,
@@ -52,10 +53,23 @@ function controlProps(
  */
 function Input(props: InputOptions & Native<"input", InputState>) {
   const field = useFieldControl();
+  // The value the parent holds now: re-renders land before the writeback
+  // microtask, so the handler reads a cell the render refreshes, not the
+  // render's own props.
+  const heldBox = atom.lazy(() => ({ current: undefined as string | undefined }), {
+    snapshot: false,
+  });
+  const held = heldBox();
+  held.current = props.value;
+  const keep = keepControlled(
+    () => held.current,
+    () => input.api.internal.control(),
+    () => props.onValueChange,
+  );
   const input = usePrimitive(inputPrimitive, () => ({
     value: props.value,
     defaultValue: props.defaultValue,
-    onValueChange: props.onValueChange,
+    onValueChange: keep,
     controller: props.controller,
     debug: props.debug,
   }));

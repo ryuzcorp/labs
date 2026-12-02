@@ -7,7 +7,7 @@ import {
   type PasswordInputOptions,
   type PasswordInputState,
 } from "@ui-sdk/core/password-input";
-import { context, createContext } from "ilha";
+import { atom, context, createContext } from "ilha";
 import { joinField, useFieldControl, useFieldControlId } from "./field-context.ts";
 import {
   createParts,
@@ -16,6 +16,7 @@ import {
   usePrimitive,
   type PartProps,
 } from "./primitive.ts";
+import { keepControlled } from "./text-control.tsx";
 
 // The field the control joins and the value it shows.
 type PasswordInputContextValue = {
@@ -51,10 +52,24 @@ function PasswordInput(
 ) {
   const field = useFieldControl();
   const controlId = useFieldControlId();
+  // The value the parent holds now: re-renders land before the writeback
+  // microtask, so the handler reads a cell the render refreshes, not the
+  // render's own props. It goes back to the field, never to the change's
+  // event target, which can be a button that cleared it.
+  const heldBox = atom.lazy(() => ({ current: undefined as string | undefined }), {
+    snapshot: false,
+  });
+  const held = heldBox();
+  held.current = props.value;
+  const keep = keepControlled(
+    () => held.current,
+    () => passwordInput.api.internal.control(),
+    () => props.onValueChange,
+  );
   const passwordInput = usePrimitive(passwordInputPrimitive, () => ({
     value: props.value,
     defaultValue: props.defaultValue,
-    onValueChange: props.onValueChange,
+    onValueChange: keep,
     visible: props.visible,
     defaultVisible: props.defaultVisible,
     onVisibleChange: props.onVisibleChange,

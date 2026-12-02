@@ -143,12 +143,20 @@ function Menu(props: MenuProps) {
   }));
   useControllerEntry(() => props.controller, menu);
   const apple = appleSignal(menu);
-  // Written by a MenuContent among the children, while the children render.
+  // Written by a MenuContent among the menu's children, while the children
+  // render. A plain flag carries it to the render that follows them (server
+  // and first paint too), and the atom to later mounts and unmounts.
+  let present = false;
   const hasContent = atom(false, { snapshot: false });
-  const setHasContent = (present: boolean) => {
-    if (hasContent() !== present) {
+  const setHasContent = (next: boolean) => {
+    if (present !== next) {
+      present = next;
       queueMicrotask(() => {
-        hasContent.set(present);
+        try {
+          hasContent.set(next);
+        } catch {
+          // The menu unmounted before the tick ran: the atom is gone with it.
+        }
       });
     }
   };
@@ -165,19 +173,34 @@ function Menu(props: MenuProps) {
             <MenubarContext.Provider value={null}>
               <OwnContentContext.Provider value={{ register: setHasContent }}>
                 {children as JSX.Element}
+                <MenuOwnContent
+                  items={items}
+                  has={() => !present && !hasContent()}
+                />
               </OwnContentContext.Provider>
             </MenubarContext.Provider>
-            <OwnContentContext.Provider value={null}>
-              {items && !hasContent() ? (
-                <MenuContent>
-                  <MenuItems items={items} />
-                </MenuContent>
-              ) : null}
-            </OwnContentContext.Provider>
           </>
         ))}
       </AppleContext.Provider>
     </MenuContext.Provider>
+  );
+}
+
+// A data menu's own content, rendered after the children (whose content, if
+// any, registered first), so it shows only when there's none — on the
+// server and the first paint too, not just after a tick.
+function MenuOwnContent(props: {
+  items: MenuData | undefined;
+  has: () => boolean;
+}) {
+  return (
+    <OwnContentContext.Provider value={null}>
+      {props.has() && props.items ? (
+        <MenuContent>
+          <MenuItems items={props.items} />
+        </MenuContent>
+      ) : null}
+    </OwnContentContext.Provider>
   );
 }
 
@@ -338,15 +361,12 @@ function MenuContent<Payload = unknown>(
   );
   // Submenus render inside their parent's content.
   const nested = menu.api.parentMenu() !== undefined;
-  // A root content tells its menu it's there. A submenu's content is no menu's own content.
+  // A root content tells its menu it's there, while the children render, so
+  // a following own-content part sees it on the server and the first paint
+  // too. A submenu's content is no menu's own content. Unregistered on unmount.
   const register = nested ? null : context(OwnContentContext)()?.register;
-  watch.once(() => {
-    if (register) {
-      queueMicrotask(() => register(true));
-      return () => register(false);
-    }
-    return () => {};
-  });
+  register?.(true);
+  watch.once(() => () => register?.(false));
   const open = menu.present("content", content);
   const element = usePart(menu, "content", content, rest, "div");
   return open ? element : null;
@@ -462,6 +482,9 @@ function MenuRadioGroup<T extends string = string>(
   const part = () => ({
     id: group(),
     name: group(),
+    // Set when the name is generated: core then keeps the choice by the
+    // group's place among the content's unnamed groups across closes.
+    unnamed: props.name === undefined,
     value: props.value as MenuRadioGroupProps["value"],
     defaultValue: props.defaultValue as MenuRadioGroupProps["defaultValue"],
     onValueChange: props

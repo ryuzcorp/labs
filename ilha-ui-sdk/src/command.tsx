@@ -46,8 +46,12 @@ const PageContext = createContext<{ page: string | null } | null>(null);
 // Set while rendering data commands, whose shortcuts the root binds.
 const DataContext = createContext<boolean>(false);
 // Where a CommandList among the command's children says it's there, so a
-// data command renders its own list only when there's none.
-const OwnListContext = createContext<((present: boolean) => void) | null>(null);
+// data command renders its own list only when there's none. Wrapped in an
+// object: Ilha atoms treat a provided function as an updater, so a bare
+// setter would be called on provide.
+const OwnListContext = createContext<{
+  register: (present: boolean) => void;
+} | null>(null);
 
 function useCommand() {
   const command = context(CommandContext)();
@@ -123,11 +127,19 @@ function Command(props: CommandProps) {
   }));
   useControllerEntry(() => props.controller, command);
   // Written by a CommandList among the children, while the children render.
+  // A plain flag carries it to the render that follows them (server and
+  // first paint too), and the atom to later mounts and unmounts.
+  let present = false;
   const hasList = atom(false, { snapshot: false });
-  const setHasList = (present: boolean) => {
-    if (hasList() !== present) {
+  const setHasList = (next: boolean) => {
+    if (present !== next) {
+      present = next;
       queueMicrotask(() => {
-        hasList.set(present);
+        try {
+          hasList.set(next);
+        } catch {
+          // The command unmounted before the tick ran: the atom is gone with it.
+        }
       });
     }
   };
@@ -138,7 +150,7 @@ function Command(props: CommandProps) {
     ...rest,
     get children() {
       return (state: CommandState) => (
-        <OwnListContext.Provider value={setHasList}>
+        <OwnListContext.Provider value={{ register: setHasList }}>
           {(() => {
             if (typeof children === "function" && children.length > 0) {
               return (children as (state: CommandState) => JSX.Element)(state);
@@ -146,11 +158,9 @@ function Command(props: CommandProps) {
             return (
               <>
                 {children as JSX.Element}
-                {items && !hasList() ? (
-                  <OwnListContext.Provider value={null}>
-                    <CommandList />
-                  </OwnListContext.Provider>
-                ) : null}
+                <CommandOwnList
+                  has={() => !!items && !present && !hasList()}
+                />
               </>
             );
           })()}
@@ -162,6 +172,17 @@ function Command(props: CommandProps) {
     <CommandContext.Provider value={command}>
       {usePart(command, "root", undefined, body, "div")}
     </CommandContext.Provider>
+  );
+}
+
+// A data command's own list, rendered after the children (whose list, if any,
+// registered first), so it shows only when there's none — on the server and
+// the first paint too, not just after a tick.
+function CommandOwnList(props: { has: () => boolean }) {
+  return (
+    <OwnListContext.Provider value={null}>
+      {props.has() ? <CommandList /> : null}
+    </OwnListContext.Provider>
   );
 }
 
@@ -177,14 +198,11 @@ const CommandInput = parts.Input;
  */
 function CommandList(props: PartProps<"div", CommandListState>) {
   const command = useCommand();
-  const register = context(OwnListContext)();
-  watch.once(() => {
-    if (register) {
-      queueMicrotask(() => register(true));
-      return () => register(false);
-    }
-    return () => {};
-  });
+  // Register while the children render, so a following own-list part sees
+  // it on the server and the first paint too. Unregistered on unmount.
+  const register = context(OwnListContext)()?.register;
+  register?.(true);
+  watch.once(() => () => register?.(false));
   const children = childOf(props);
   const rest = {
     ...props,

@@ -17,15 +17,25 @@ import {
 } from "@ui-sdk/core/tree";
 import { atom, context, createContext, untrack, watch } from "ilha";
 import type { JSX } from "ilha/jsx-runtime";
-import { childOf, createParts, omit, usePart, type PartProps } from "./primitive.ts";
+import { childOf, createParts, omit, useHandle, usePart, type PartProps } from "./primitive.ts";
 
 const parts = createParts(treePrimitive, { root: "div" });
 
 // Whether the data tree shows checkboxes.
 const CheckableContext = createContext(false);
 // The item a label, indicator, checkbox or group sits in, or null outside one.
+// A group among the item's children says it's there through `setGrouped`,
+// which makes the item a branch: an item can't look for one among its
+// children, since they render after it.
 const ItemContext = createContext<{
   value: () => string;
+  props: () => {
+    value: string;
+    parent: string | null;
+    branch: boolean | undefined;
+    disabled: boolean | undefined;
+    label: string | undefined;
+  };
   setGrouped: (grouped: boolean) => void;
 } | null>(null);
 
@@ -74,8 +84,9 @@ function Tree<Mode extends TreeMode = "single">(props: TreeProps<Mode>) {
 }
 
 /**
- * One item, with its label, indicator, checkbox or group inside. Branches
- * hold a group of their children.
+ * An item. Put its text in a `TreeItemLabel` and its children in a
+ * `TreeGroup`, which makes it a branch. Set `branch` for one whose children
+ * load later.
  * @stable
  */
 function TreeItem(
@@ -108,21 +119,28 @@ function TreeItem(
   const rest = omit(props, "value", "branch", "disabled", "label");
   const value = () => props.value;
   return (
-    <ItemContext.Provider value={{ value, setGrouped }}>
+    <ItemContext.Provider value={{ value, props: item, setGrouped }}>
       {usePart(treePrimitive, "item", item, rest, "div")}
     </ItemContext.Provider>
   );
 }
 
+// A part inside an item, which reads the item it belongs to.
 function useItemPart(
   slot: "label" | "indicator" | "checkbox",
   props: Record<string, any>,
 ) {
   const item = useItem();
+  const { instance } = useHandle(treePrimitive);
   return usePart(
     treePrimitive,
     slot,
-    () => ({ value: item.value() }),
+    () => {
+      // Core reads the item's props for the part's state, so they go first.
+      // A group that joins or a prop that changes then reaches the part too.
+      instance.part("item", item.props());
+      return { value: item.value() };
+    },
     props,
     "span",
   );

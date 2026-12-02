@@ -60,6 +60,22 @@ import type { JSX } from "ilha/jsx-runtime";
 import { getFiber } from "ilha/renderer";
 import type { FiberLocal } from "ilha/renderer";
 
+// ilha 0.17 types `h` per intrinsic tag. Parts carry their tag as a runtime
+// string from @ui-sdk/core (always an HTML element name, e.g. "button"), so the
+// two dynamic render sites below narrow it here, at the adapter boundary.
+type ElementTag = keyof JSX.IntrinsicElements;
+
+// Boolean attributes core writes as "", which a render function's component
+// reads as options.
+const booleans: Record<string, true> = {
+  disabled: true,
+  hidden: true,
+  inert: true,
+  multiple: true,
+  readonly: true,
+  required: true,
+};
+
 // Calls a user's event handler prop the way a framework element does: a
 // function with the event, or the bound form `[handler, data]`, with its
 // data first. `extra` follows the event, and what the handler returns
@@ -369,7 +385,23 @@ function usePrimitive<P extends Primitive>(
       }
       entry.attached = el;
       entry.detaching = null;
-      entry.bound(el);
+      // Ilha commits a parent's element before its children's bodies run, a
+      // microtask later, leaving only an empty placeholder text behind. Bind
+      // then, so child parts register before a parent slot-bind's side
+      // effects run: a menu radio group's forgetOtherPlace would otherwise
+      // wipe the choice its items are about to register. Elements with
+      // rendered content bind at once; the guards skip a binding that moved
+      // on meanwhile.
+      if (el.childNodes.length > 0 && el.textContent === "") {
+        const target = el;
+        queueMicrotask(() => {
+          if (entry.attached === target && target.isConnected) {
+            entry.bound(target);
+          }
+        });
+      } else {
+        entry.bound(el);
+      }
     };
     // Core's ref handle for the part. Ilha re-invokes ref callbacks on every
     // render of their element — `null` followed by the node — so unbinding
@@ -387,15 +419,22 @@ function usePrimitive<P extends Primitive>(
         (el as unknown as { nodeType?: unknown }).nodeType !== 1
       ) {
         if (entry.attached !== null) {
+          // Two items can trade keys in one flush, like a list reversed in
+          // place, and the loser reports null for an element that stays
+          // mounted under this entry: a part lets go only of an element
+          // that left the document. A held element its new entry claims is
+          // released by takeOver, not here.
           const doomed = entry.attached;
-          entry.attached = null;
-          entry.detaching = doomed;
-          queueMicrotask(() => {
-            if (entry.attached === null && entry.detaching === doomed) {
-              entry.detaching = null;
-              entry.bound(null);
-            }
-          });
+          if (!doomed.isConnected) {
+            entry.attached = null;
+            entry.detaching = doomed;
+            queueMicrotask(() => {
+              if (entry.attached === null && entry.detaching === doomed) {
+                entry.detaching = null;
+                entry.bound(null);
+              }
+            });
+          }
         }
         return;
       }
@@ -467,10 +506,14 @@ function usePrimitive<P extends Primitive>(
       for (const type of Object.keys(coreHandlers)) {
         const prop = `on${type}`;
         handlers[prop] = (event) => {
-          callHandler(user[prop], event);
-          if (!event.defaultPrevented) {
-            coreHandlers[type]?.(event);
-          }
+          // Untracked: an event can fire while another component renders
+          // (a focus move), and the handler's reads must not join it.
+          untrack(() => {
+            callHandler(user[prop], event);
+            if (!event.defaultPrevented) {
+              coreHandlers[type]?.(event);
+            }
+          });
         };
       }
       const userRef = untrack(() => user.ref);
@@ -631,9 +674,14 @@ function renderElement(
   resolved.children = resolveChildren(props.children, state);
   const renderFn = untrack(() => render);
   if (typeof renderFn === "function") {
+    for (const key of Object.keys(resolved)) {
+      if (booleans[key] && resolved[key] === "") {
+        resolved[key] = true;
+      }
+    }
     return (renderFn as RenderProp<any>)(resolved, state);
   }
-  return h(tag, resolved);
+  return h(tag as ElementTag, resolved);
 }
 
 // A `render` for a part whose element follows its props, like a link or a
@@ -643,7 +691,7 @@ function renderAs(tag: () => string | ((props: any) => JSX.Element)) {
     const target = untrack(tag);
     return typeof target === "function"
       ? (target as (props: any) => JSX.Element)(props)
-      : h(target, props);
+      : h(target as ElementTag, props);
   };
 }
 
@@ -709,7 +757,15 @@ function slotProps(
   ]);
   for (const key of keys) {
     if (has(key)) {
-      out[key] = get(key);
+      const value = get(key);
+      // ARIA states read as tokens: a bare `aria-busy` (empty attribute)
+      // means false, so an author's boolean goes on as its token. Core
+      // already passes its own states as "true"/"false" strings, and real
+      // boolean HTML attributes (`disabled`, ...) stay as they are.
+      out[key] =
+        key.startsWith("aria-") && typeof value === "boolean"
+          ? String(value)
+          : value;
     }
   }
   return out;

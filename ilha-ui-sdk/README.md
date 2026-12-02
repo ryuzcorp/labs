@@ -1,8 +1,8 @@
 # ilha-ui-sdk
 
 Ilha bindings for [vercel-labs/ui](https://github.com/vercel-labs/ui) headless behaviors:
-the `@ui-sdk/solid` package (v0.1.0-beta.3) ported to Ilha atoms over the
-framework-free `@ui-sdk/core` (v0.1.0-beta.3).
+the `@ui-sdk/solid` package (v0.1.0-beta.23) ported to Ilha atoms over the
+framework-free `@ui-sdk/core` (v0.1.0-beta.23).
 
 - **Headless and unstyled** — zero CSS shipped, no tailwind/cva/clsx. State
   drives `class` / `style` / `children` functions; `data-*` / `aria-*` come
@@ -23,7 +23,7 @@ framework-free `@ui-sdk/core` (v0.1.0-beta.3).
 `primitive` (adapter), `field-context`, `toolbar-context`, plus `button`,
 `checkbox` (+ group), `switch`, `toggle` (+ group), `tabs`, `label`,
 `separator`, `meter`, `progress` — each with the Solid package's controllers
-and types re-exported. Run `bun run example` for a live demo of all of them.
+and types re-exported.
 
 Groups A–D port every remaining Solid module (dialog, popover, menu,
 select, combobox, calendar, rating, slider, toast, tree, waterfall, …):
@@ -33,12 +33,23 @@ viewport wrapper is skipped. Token custom rendering mounts one island per
 host instead of a portal. Every file below is verified by `bun test` +
 `typecheck` + `build`.
 
+## Example: the sink
+
+`example/` is a 1:1 port of the upstream [`ui-sdk.dev/sink`](https://ui-sdk.dev/sink)
+page ([source](https://github.com/vercel-labs/ui/tree/main/apps/docs/app/sink),
+Apache-2.0, see `example/sink/NOTICE.md`): the same ~150 tiles, copy, classes,
+and styling, with every React demo translated to Ilha over this package
+(`bun run example` serves it with rebuild-on-save). Demos keep their upstream
+tile ids, so `?only=` / `?uses=` / `?mode=` filtering works as upstream.
+Icons are Phosphor (MIT) rendered as inline SVG; fonts are Geist (OFL).
+
 ## Layout
 
 - `src/` — `primitive` (adapter), `field-context`, `toolbar-context`,
   one module per component, `index` barrel, `components.test.tsx`
-- `example/` — demo page over all tranche-1 components
-  (`bun run example` serves it with rebuild-on-save)
+- `example/sink/` — the ported sink: `sink-page.tsx`, `registry.ts`,
+  `uses.generated.ts`, `tile.tsx`, `filter.tsx`, `types.ts`, `icons.tsx`,
+  `bento.css`, `tiles/` (one `.tsx` + verbatim `.css` per upstream group)
 
 ## Working in this package
 

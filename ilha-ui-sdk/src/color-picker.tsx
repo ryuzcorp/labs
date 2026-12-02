@@ -4,7 +4,7 @@ import {
   type ColorPickerChannelInputProps,
   type ColorPickerState,
 } from "@ui-sdk/core/color-picker";
-import { atom, untrack } from "ilha";
+import { atom, h, untrack } from "ilha";
 import type { JSX } from "ilha/jsx-runtime";
 import { joinField, useFieldControl } from "./field-context.ts";
 import {
@@ -57,7 +57,7 @@ function startingText(props: Record<string, any>) {
       if (typeof render === "function") {
         return render(element, state);
       }
-      return element;
+      return h("input", element);
     },
   };
 }
@@ -134,7 +134,18 @@ const ColorPickerSliderThumb = parts.SliderThumb;
  * @experimental
  */
 function ColorPickerInput(props: InputProps) {
-  return usePart(colorPicker, "input", undefined, startingText(props), "input");
+  // Its own key, so each input of a picker binds and follows the value.
+  const idBox = atom.lazy(() => `ilha-ui-sdk-${(nextColorId += 1)}`, {
+    snapshot: false,
+  });
+  const id = idBox();
+  return usePart(
+    colorPicker,
+    "input",
+    () => ({ id }),
+    startingText(props),
+    "input",
+  );
 }
 
 /**

@@ -19,11 +19,13 @@ function formInputs(
   handle: PrimitiveHandle<any>,
   multiple: () => boolean | undefined,
 ): JSX.Element {
+  // A `<textarea>`, not an `<input>`: a text input would stop Enter in the
+  // form's one text field from submitting a form without a submit button.
   const input = handle.slot("form-input");
   const serialized = (handle as unknown as Listed).api.internal.serialized();
   return (
     <>
-      <input {...input} />
+      <textarea {...input} />
       {multiple()
         ? serialized.map((key) => {
           const hidden = handle.slot("value-input", () => ({

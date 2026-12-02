@@ -95,6 +95,8 @@ export type {
   SegmentedControlApi,
   SegmentedControlChangeOptions,
   SegmentedControlController,
+  SegmentedControlDirection,
+  SegmentedControlIndicatorProps,
   SegmentedControlIndicatorState,
   SegmentedControlItemProps,
   SegmentedControlItemState,

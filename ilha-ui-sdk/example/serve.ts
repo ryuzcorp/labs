@@ -7,6 +7,7 @@ import { buildExample } from "./build.ts";
 const exampleDir = dirname(fileURLToPath(import.meta.url));
 const srcDir = join(exampleDir, "..", "src");
 const appDir = join(exampleDir, "app");
+const sinkDir = join(exampleDir, "sink");
 const PORT = Number(process.env.PORT ?? 8151);
 
 /** Rebuild the bundle; debounced so a save burst triggers one build. */
@@ -25,7 +26,7 @@ const rebuild = (): void => {
 
 await buildExample();
 
-for (const dir of [appDir, srcDir]) {
+for (const dir of [appDir, srcDir, sinkDir]) {
   watch(dir, { recursive: true }, (_event, filename) => {
     if (filename !== null && filename.endsWith("~")) {
       return;

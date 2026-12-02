@@ -10,6 +10,8 @@ import {
 } from "@ui-sdk/core/checkbox";
 import { createContext, context } from "ilha";
 import {
+  FieldContext,
+  type FieldContextValue,
   joinField,
   useFieldControl,
   type ButtonControlProps,
@@ -31,15 +33,22 @@ const CheckboxGroupContext = createContext<PrimitiveHandle<
   typeof checkboxGroupPrimitive
 > | null>(null);
 
+// The field the group joined, so a checkbox joins only a field of its own.
+const GroupFieldContext = createContext<FieldContextValue | null>(null);
+
 /**
  * The control and the hidden native input that takes part in the form.
  * @stable
  */
 function Checkbox(props: Omit<CheckboxOptions, "group"> & ButtonControlProps<CheckboxState>) {
   const group = context(CheckboxGroupContext)();
-  // Inside a group, the group is the field's control.
-  const field = useFieldControl();
-  const fieldControl = group ? null : field;
+  // A checkbox in a field of its own is that field's control. In the group's field, the group is.
+  const nearest = context(FieldContext)();
+  const groupField = context(GroupFieldContext)();
+  const fieldControl =
+    nearest && !(group && nearest === groupField)
+      ? useFieldControl()
+      : null;
   // Made once. A new function on each options run hands the options over again
   // in the group's own update, and the parent checkbox then shows stale state.
   const groupApi = group ? () => group.api : undefined;
@@ -51,7 +60,7 @@ function Checkbox(props: Omit<CheckboxOptions, "group"> & ButtonControlProps<Che
     disabled: props.disabled || fieldControl?.disabled(),
     form: props.form,
     group: groupApi,
-    name: props.name ?? fieldControl?.name(),
+    name: props.name ?? (group ? undefined : fieldControl?.name()),
     onCheckedChange: props.onCheckedChange,
     parent: props.parent,
     readOnly: props.readOnly,
@@ -127,8 +136,10 @@ function CheckboxGroup<T extends string = string>(
   );
   return provided(
     <CheckboxGroupContext.Provider value={group}>
-      {usePart(group, "group", undefined, joinField(field, rest, "div"), "div")}
-      {usePart(group, "group-input", undefined, {}, "input")}
+      <GroupFieldContext.Provider value={context(FieldContext)()}>
+        {usePart(group, "group", undefined, joinField(field, rest, "div"), "div")}
+        {usePart(group, "group-input", undefined, {}, "input")}
+      </GroupFieldContext.Provider>
     </CheckboxGroupContext.Provider>,
   );
 }
