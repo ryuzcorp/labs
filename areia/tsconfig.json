@@ -27,7 +27,8 @@
       "areia/dom/jsx-runtime": ["./src/dom/jsx-runtime.ts"],
       "areia/dom/jsx-dev-runtime": ["./src/dom/jsx-dev-runtime.ts"],
       "areia/render": ["./src/render/index.ts"],
-      "areia/alchemy": ["./src/alchemy/index.ts"]
+      "areia/alchemy": ["./src/alchemy/index.ts"],
+      "areia/testing": ["./src/testing/index.ts"]
     }
   }
 }

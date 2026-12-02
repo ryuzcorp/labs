@@ -8,17 +8,16 @@ import type { Server } from "node:http";
 import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { createServer as createViteServer, type ViteDevServer } from "vite";
 import { InMemory, RenderJobs } from "./alchemy/index.ts";
-import { Composition } from "./index.ts";
-import type { Composition as CompositionShape, Prepared } from "./composition.ts";
-import type { Track } from "./track.ts";
+import { Video } from "./index.ts";
+import type { AnyScene, Snapshot } from "./index.ts";
 import {
   EncoderLive,
   FrameCaptureLive,
-  ManifestStore,
-  ManifestStoreLive,
+  freezeEntry,
+  loadFrozen,
   RenderContext,
   RenderExecutorLive,
 } from "./render/index.ts";
@@ -36,10 +35,8 @@ export type ParsedArgs =
     }
   | { readonly _tag: "Inspect"; readonly manifest: string; readonly frame: number }
   | { readonly _tag: "ReplayPng"; readonly manifest: string; readonly frame: number; readonly out: string }
-  | { readonly _tag: "ReplayMp4"; readonly manifest: string; readonly out: string };
-
-type LoadedComposition = CompositionShape<unknown, unknown, Record<string, Track>, unknown, never, never>;
-type LoadedPrepared = Prepared<unknown, unknown, Record<string, Track>, unknown, unknown, unknown>;
+  | { readonly _tag: "ReplayMp4"; readonly manifest: string; readonly out: string }
+  | { readonly _tag: "Status" };
 
 function takeFlag(argv: readonly string[], names: readonly string[]): string | null {
   for (let i = 0; i < argv.length; i++) {
@@ -77,6 +74,10 @@ export function replayDirForOut(out: string): string {
   return `${base}.areia`;
 }
 
+function isSceneEntry(entry: string): boolean {
+  return entry.endsWith(".scene.tsx") || entry.endsWith(".scene.ts");
+}
+
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   const [command, ...rest] = argv;
   if (command === undefined || command === "--help" || command === "-h" || command === "help") {
@@ -84,7 +85,10 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   }
   if (command === "dev") {
     const entry = firstPositional(rest);
-    if (entry === undefined) return { _tag: "ArgsError", stage: "args", message: "dev requires <view.tsx>" };
+    if (entry === undefined) return { _tag: "ArgsError", stage: "args", message: "dev requires <entry.scene.tsx>" };
+    if (!isSceneEntry(entry)) {
+      return { _tag: "ArgsError", stage: "args", message: `dev entry must be a *.scene.tsx or *.scene.ts file: ${entry}` };
+    }
     const props = takeFlag(rest, ["--props"]);
     if (props === null) return { _tag: "ArgsError", stage: "args", message: "dev requires --props <file>" };
     const port = parsePort(takeFlag(rest, ["--port"]));
@@ -93,7 +97,16 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   }
   if (command === "render") {
     const entry = firstPositional(rest);
-    if (entry === undefined) return { _tag: "ArgsError", stage: "args", message: "render requires <view.tsx>" };
+    if (entry === undefined) {
+      return { _tag: "ArgsError", stage: "args", message: "render requires <entry.scene.tsx>" };
+    }
+    if (!isSceneEntry(entry)) {
+      return {
+        _tag: "ArgsError",
+        stage: "args",
+        message: `render entry must be a *.scene.tsx or *.scene.ts file: ${entry}`,
+      };
+    }
     const props = takeFlag(rest, ["--props"]);
     if (props === null) return { _tag: "ArgsError", stage: "args", message: "render requires --props <file>" };
     const out = takeFlag(rest, ["--out"]);
@@ -131,12 +144,18 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     }
     return { _tag: "ReplayMp4", manifest, out };
   }
+  if (command === "status") {
+    return { _tag: "Status" };
+  }
   return { _tag: "ArgsError", stage: "args", message: `unknown command ${command}` };
 }
 
 const STAGE_BY_TAG: Record<string, string> = {
   PropsInvalid: "props",
   PreparationFailed: "preparation",
+  CueOutOfRange: "preparation",
+  SceneInvalid: "preparation",
+  InputInvalid: "manifest",
   BuildFailed: "build",
   ManifestInvalid: "manifest",
   CaptureFailed: "capture",
@@ -174,6 +193,10 @@ export function formatFailure(error: unknown): { stage: string; message: string 
     const inner = typeof failure.stage === "string" ? failure.stage : null;
     return { stage: inner !== null && KNOWN_STAGES[inner] === true ? inner : "job", message };
   }
+  if (tag === "ArgsError") {
+    const stage = typeof failure.stage === "string" && KNOWN_STAGES[failure.stage] === true ? failure.stage : "args";
+    return { stage, message };
+  }
   return { stage: STAGE_BY_TAG[tag] ?? "job", message };
 }
 
@@ -190,11 +213,12 @@ function failTagged(error: unknown): never {
 export function printHelp(): void {
   process.stdout.write(
     [
-      "areia dev <view.tsx> --props <file> [--port N]",
-      "areia render <view.tsx> --props <file> --out <file.mp4>",
+      "areia dev <entry.scene.tsx> --props <file> [--port N]",
+      "areia render <entry.scene.tsx> --props <file> --out <file.mp4>",
       "areia inspect <render.json> --frame N",
       "areia replay <render.json> --frame N --out <file.png>",
       "areia replay <render.json> --out <file.mp4>",
+      "areia status",
       "areia --help",
       "",
     ].join("\n"),
@@ -220,21 +244,63 @@ export function sourceAliases(): readonly { readonly find: string; readonly repl
   ];
 }
 
-function isComposition(value: unknown): value is LoadedComposition {
-  return typeof value === "object" && value !== null && "sampleFrame" in value && "prepareProps" in value && "id" in value;
+/** Thrown when a CLI entry does not point at a v2 scene module. Maps to the `args` stage. */
+export class SceneEntryError extends Error {
+  readonly _tag = "ArgsError";
+  readonly stage = "args" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "SceneEntryError";
+  }
 }
 
-function siblingVideoPath(viewPath: string): string | null {
-  const match = /^(.*)\.view\.(tsx|ts)$/.exec(basename(viewPath));
-  if (match === null) return null;
-  const stem = match[1];
-  if (stem === undefined) return null;
-  const dir = dirname(viewPath);
-  const ts = resolve(dir, `${stem}.video.ts`);
-  const tsx = resolve(dir, `${stem}.video.tsx`);
-  if (existsSync(ts)) return ts;
-  if (existsSync(tsx)) return tsx;
-  return ts;
+function isFrameOutOfRange<A>(value: A | { readonly _tag: "FrameOutOfRange" }): value is { readonly _tag: "FrameOutOfRange" } {
+  return typeof value === "object" && value !== null && "_tag" in value && value._tag === "FrameOutOfRange";
+}
+
+/**
+ * The Node-side scene loader: a Vite middleware-mode server with StyleX
+ * runtime injection disabled (it touches `document`, which crashes SSR), the
+ * `areia/dom` JSX runtime, and the same package-resolve approach the render
+ * build uses. Shared by render preparation and the dev server.
+ */
+async function createSceneLoader(entryAbs: string): Promise<ViteDevServer> {
+  return createViteServer({
+    root: process.cwd(),
+    // No HMR socket: this server only evaluates modules; the preview client server owns the browser socket.
+    server: { middlewareMode: true, ws: false, fs: { allow: [packageDir(), process.cwd(), dirname(entryAbs)] } },
+    // Own cache dir and no browser dep discovery: sharing `.vite` with the preview client server
+    // re-optimizes deps under it and the browser gets 504 "Outdated Optimize Dep".
+    cacheDir: resolve(process.cwd(), "node_modules/.vite/areia-scene-loader"),
+    optimizeDeps: { noDiscovery: true },
+    appType: "custom",
+    oxc: { jsx: { runtime: "automatic", importSource: "areia/dom" } },
+    plugins: [stylex.vite({ useCSSLayers: true, dev: false, runtimeInjection: false })],
+    resolve: { alias: [...sourceAliases()] },
+  });
+}
+
+async function loadSceneWith(server: ViteDevServer, entryAbs: string): Promise<AnyScene> {
+  if (!isSceneEntry(entryAbs)) {
+    throw new SceneEntryError(`entry must be a *.scene.tsx or *.scene.ts file: ${entryAbs}`);
+  }
+  const loaded: unknown = await server.ssrLoadModule(entryAbs);
+  const candidate = typeof loaded === "object" && loaded !== null && "default" in loaded ? loaded.default : undefined;
+  if (!Video.isScene(candidate)) {
+    throw new SceneEntryError(
+      `default export is not a scene in ${entryAbs} (expected a Scene.define(...).make({...}) default export)`,
+    );
+  }
+  return candidate;
+}
+
+async function loadScene(entryAbs: string): Promise<AnyScene> {
+  const server = await createSceneLoader(entryAbs);
+  try {
+    return await loadSceneWith(server, entryAbs);
+  } finally {
+    await server.close();
+  }
 }
 
 async function readPropsFile(propsPath: string): Promise<unknown> {
@@ -266,33 +332,6 @@ function interruptOnSigint<A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect
   );
 }
 
-async function loadComposition(videoPath: string): Promise<LoadedComposition> {
-  const server = await createViteServer({
-    root: packageDir(),
-    server: { middlewareMode: true, fs: { allow: [packageDir(), process.cwd()] } },
-    appType: "custom",
-    resolve: { alias: [...sourceAliases()] },
-  });
-  try {
-    const loaded: unknown = await server.ssrLoadModule(videoPath);
-    const mod = loaded as { readonly default?: unknown };
-    if (!isComposition(mod.default)) fail("build", `default export missing in ${videoPath}`);
-    return mod.default;
-  } finally {
-    await server.close();
-  }
-}
-
-async function prepareComposition(viewPath: string, rawProps: unknown): Promise<LoadedPrepared> {
-  const entry = resolve(viewPath);
-  const videoPath = siblingVideoPath(entry);
-  if (videoPath === null || !existsSync(videoPath)) {
-    fail("build", `missing sibling video module for ${entry}`);
-  }
-  const composition = await loadComposition(videoPath);
-  return Effect.runPromise(Composition.prepare(composition, rawProps));
-}
-
 function renderLayer(manifestPath: string, outPath: string): Layer.Layer<RenderJobs> {
   return InMemory.pipe(
     Layer.provide(RenderExecutorLive),
@@ -302,13 +341,20 @@ function renderLayer(manifestPath: string, outPath: string): Layer.Layer<RenderJ
   );
 }
 
-async function freezeManifest(entry: string, prepared: LoadedPrepared, destination: string): Promise<string> {
-  await mkdir(dirname(destination), { recursive: true });
-  const program = Effect.gen(function* () {
-    const store = yield* ManifestStore;
-    return yield* store.freeze({ entry: resolve(entry), prepared, destination: resolve(destination) });
+async function freezeSnapshot(
+  entry: string,
+  scene: AnyScene,
+  encoded: Snapshot["encoded"],
+  destination: string,
+): Promise<string> {
+  const def = scene["~areia"];
+  const program = freezeEntry({
+    entry: resolve(entry),
+    scene: { name: def.name, width: def.width, height: def.height, fps: def.fps, duration: def.duration },
+    encoded,
+    destination: resolve(destination),
   });
-  const frozen = await Effect.runPromise(program.pipe(Effect.provide(ManifestStoreLive)));
+  const frozen = await Effect.runPromise(program).catch((error: unknown): never => failTagged(error));
   return frozen.id;
 }
 
@@ -329,18 +375,6 @@ async function runJob(
   );
 }
 
-async function verifyManifest(manifestPath: string): Promise<{
-  readonly entries: { readonly html: string; readonly js: string };
-  readonly input: unknown;
-  readonly composition: { readonly durationInFrames: number };
-}> {
-  const program = Effect.gen(function* () {
-    const store = yield* ManifestStore;
-    return yield* store.verify(resolve(manifestPath));
-  });
-  return Effect.runPromise(program.pipe(Effect.provide(ManifestStoreLive)));
-}
-
 async function manifestDigest(manifestPath: string): Promise<string> {
   const bytes = await readFile(resolve(manifestPath));
   return createHash("sha256").update(bytes).digest("hex");
@@ -352,39 +386,56 @@ async function runRender(entry: string, propsPath: string, out: string, replayDi
   if (existsSync(outAbs)) fail("args", `output exists: ${out}`);
   if (existsSync(replayAbs)) fail("args", `replay directory exists: ${replayDir}`);
   const rawProps = await readPropsFile(propsPath);
-  const prepared = await prepareComposition(entry, rawProps);
-  const manifestId = await freezeManifest(entry, prepared, replayAbs);
+  let scene: AnyScene;
+  try {
+    scene = await loadScene(resolve(entry));
+  } catch (error: unknown) {
+    if (error instanceof SceneEntryError) fail(error.stage, error.message);
+    // Scene.define/make and Track.keyframes throw tagged errors while the module evaluates.
+    if (typeof error === "object" && error !== null && "_tag" in error) failTagged(error);
+    fail("build", error instanceof Error ? error.message : String(error));
+  }
+  const snapshot = await Effect.runPromise(Video.prepare(scene, rawProps)).catch((error: unknown): never =>
+    failTagged(error),
+  );
+  const manifestId = await freezeSnapshot(entry, scene, snapshot.encoded, replayAbs);
   await mkdir(dirname(outAbs), { recursive: true });
   const finalPath = await runJob(manifestId, join(replayAbs, "render.json"), outAbs, { _tag: "Mp4" });
   process.stdout.write(`${finalPath}\n`);
 }
 
 async function runInspect(manifestPath: string, frame: number): Promise<void> {
-  const manifest = await verifyManifest(manifestPath);
-  const jsPath = resolve(dirname(resolve(manifestPath)), manifest.entries.js);
-  let loaded: unknown;
-  try {
-    // Path comes from the frozen manifest, so it cannot be a static import.
-    loaded = await import(pathToFileURL(jsPath).href);
-  } catch (error) {
-    fail("manifest", error instanceof Error ? error.message : String(error));
+  const dir = dirname(resolve(manifestPath));
+  const frozen = await Effect.runPromise(loadFrozen(dir)).catch((error: unknown): never => failTagged(error));
+  const inspection = frozen.Video.inspectAt(frozen.snapshot, frame);
+  if (isFrameOutOfRange(inspection)) {
+    fail("frame", `frame ${frame} is outside 0..${frozen.manifest.scene.duration - 1}`);
   }
-  const mod = loaded as { readonly default?: unknown };
-  if (!isComposition(mod.default)) fail("manifest", `headless entry did not export a composition: ${jsPath}`);
-  const prepared = await Effect.runPromise(Composition.restore(mod.default, manifest.input));
-  const result = Composition.inspectAt(prepared, frame);
-  if (result._tag === "FrameOutOfRange") failTagged(result);
   process.stdout.write(
-    `${JSON.stringify({ frame: result.frame, time: result.time, output: result.output, tracks: result.tracks })}\n`,
+    `${JSON.stringify({
+      frame: inspection.frame,
+      time: inspection.time,
+      hash: inspection.hash,
+      cues: inspection.cues,
+      model: inspection.model,
+      tracks: inspection.tracks,
+      trackDetails: inspection.trackDetails,
+      derived: inspection.derived,
+      simulations: inspection.simulations,
+      timeline: inspection.timeline,
+      children: inspection.children,
+    })}\n`,
   );
 }
 
 async function runReplayPng(manifestPath: string, frame: number, out: string): Promise<void> {
   const outAbs = resolve(out);
   if (existsSync(outAbs)) fail("args", `output exists: ${out}`);
-  const manifest = await verifyManifest(manifestPath);
-  if (!Number.isSafeInteger(frame) || frame < 0 || frame >= manifest.composition.durationInFrames) {
-    fail("frame", `frame ${frame} out of range for ${manifest.composition.durationInFrames} frames`);
+  const dir = dirname(resolve(manifestPath));
+  const frozen = await Effect.runPromise(loadFrozen(dir)).catch((error: unknown): never => failTagged(error));
+  const duration = frozen.manifest.scene.duration;
+  if (!Number.isSafeInteger(frame) || frame < 0 || frame >= duration) {
+    fail("frame", `frame ${frame} out of range for ${duration} frames`);
   }
   await mkdir(dirname(outAbs), { recursive: true });
   const manifestId = await manifestDigest(manifestPath);
@@ -395,15 +446,56 @@ async function runReplayPng(manifestPath: string, frame: number, out: string): P
 async function runReplayMp4(manifestPath: string, out: string): Promise<void> {
   const outAbs = resolve(out);
   if (existsSync(outAbs)) fail("args", `output exists: ${out}`);
-  await verifyManifest(manifestPath);
+  const dir = dirname(resolve(manifestPath));
+  await Effect.runPromise(loadFrozen(dir)).catch((error: unknown): never => failTagged(error));
   await mkdir(dirname(outAbs), { recursive: true });
   const manifestId = await manifestDigest(manifestPath);
   const finalPath = await runJob(manifestId, resolve(manifestPath), outAbs, { _tag: "Mp4" });
   process.stdout.write(`${finalPath}\n`);
 }
 
+async function runStatus(): Promise<void> {
+  const pkg = JSON.parse(await readFile(join(packageDir(), "package.json"), "utf8")) as {
+    readonly version?: unknown;
+  };
+  const version = typeof pkg.version === "string" ? pkg.version : "unknown";
+  process.stdout.write(`${JSON.stringify({ ok: true, version })}\n`);
+}
+
+type SnapshotPayload =
+  | { readonly revision: number; readonly encoded: unknown }
+  | { readonly revision: number; readonly error: { readonly stage: string; readonly message: string } };
+
+async function computeSnapshot(
+  ssr: ViteDevServer,
+  entryAbs: string,
+  propsAbs: string,
+  revision: number,
+): Promise<SnapshotPayload> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(propsAbs, "utf8")) as unknown;
+  } catch (error: unknown) {
+    return { revision, error: { stage: "props", message: error instanceof Error ? error.message : String(error) } };
+  }
+  let scene: AnyScene;
+  try {
+    scene = await loadSceneWith(ssr, entryAbs);
+  } catch (error: unknown) {
+    return { revision, error: formatFailure(error) };
+  }
+  try {
+    const snapshot = await Effect.runPromise(Video.prepare(scene, raw));
+    return { revision, encoded: snapshot.encoded };
+  } catch (error: unknown) {
+    return { revision, error: formatFailure(error) };
+  }
+}
+
 async function runDev(entry: string, propsPath: string, port: number): Promise<void> {
   const entryAbs = resolve(entry);
+  if (!isSceneEntry(entryAbs)) fail("args", `dev entry must be a *.scene.tsx or *.scene.ts file: ${entry}`);
+  const propsAbs = resolve(propsPath);
   const clientPath = resolve(packageDir(), "src/preview/client.ts");
   const shellPath = resolve(packageDir(), "src/preview/shell.html");
   const previewPlugin = {
@@ -419,7 +511,8 @@ async function runDev(entry: string, propsPath: string, port: number): Promise<v
     },
   };
   const program = Effect.gen(function* () {
-    const viteServer: ViteDevServer = yield* Effect.acquireRelease(
+    // Browser bundle server: StyleX dev injection is fine here.
+    const clientServer: ViteDevServer = yield* Effect.acquireRelease(
       Effect.promise(() =>
         createViteServer({
           root: process.cwd(),
@@ -428,6 +521,7 @@ async function runDev(entry: string, propsPath: string, port: number): Promise<v
             fs: { allow: [packageDir(), process.cwd(), dirname(entryAbs)] },
           },
           appType: "custom",
+          cacheDir: resolve(process.cwd(), "node_modules/.vite/areia-preview"),
           resolve: { alias: [...sourceAliases()] },
           oxc: { jsx: { runtime: "automatic", importSource: "areia/dom" } },
           plugins: [stylex.vite({ useCSSLayers: true, dev: true, runtimeInjection: true }), previewPlugin],
@@ -435,6 +529,36 @@ async function runDev(entry: string, propsPath: string, port: number): Promise<v
       ),
       (server) => Effect.promise(() => server.close()),
     );
+    // Separate SSR loader for preparation: no StyleX document injection.
+    const ssr: ViteDevServer = yield* Effect.acquireRelease(
+      Effect.promise(() => createSceneLoader(entryAbs)),
+      (server) => Effect.promise(() => server.close()),
+    );
+    let revision = 0;
+    let current: SnapshotPayload = { revision, error: { stage: "job", message: "preparing" } };
+    const refresh = async (): Promise<void> => {
+      revision += 1;
+      const next = await computeSnapshot(ssr, entryAbs, propsAbs, revision);
+      if (next.revision >= current.revision) current = next;
+      try {
+        clientServer.ws.send({ type: "custom", event: "areia:snapshot" });
+      } catch {
+        // Client server is shutting down; the payload stays cached for nobody.
+      }
+    };
+    yield* Effect.promise(() => refresh());
+    const onModuleChange = (): void => {
+      void ssr.moduleGraph.invalidateAll();
+      void refresh();
+    };
+    ssr.watcher.on("change", onModuleChange);
+    yield* Effect.addFinalizer(() => Effect.sync(() => ssr.watcher.off("change", onModuleChange)));
+    const propsDir = dirname(propsAbs);
+    const propsBase = basename(propsAbs);
+    const propsWatcher = watch(propsDir, (_event, filename) => {
+      if (filename === null || filename === propsBase) void refresh();
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => propsWatcher.close()));
     yield* Effect.acquireRelease(
       Effect.callback<Server, Error>((resume) => {
         const server = createServer((req, res) => {
@@ -446,13 +570,12 @@ async function runDev(entry: string, propsPath: string, port: number): Promise<v
               res.end(html);
               return;
             }
-            if (req.method === "GET" && url.pathname === "/__areia/props") {
-              const text = await readFile(resolve(propsPath), "utf8");
+            if (req.method === "GET" && url.pathname === "/__areia/snapshot") {
               res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(text);
+              res.end(JSON.stringify(current));
               return;
             }
-            viteServer.middlewares(req, res, () => {
+            clientServer.middlewares(req, res, () => {
               res.writeHead(404);
               res.end("not found");
             });
@@ -470,10 +593,6 @@ async function runDev(entry: string, propsPath: string, port: number): Promise<v
       }),
       (server) => Effect.sync(() => server.close()),
     );
-    const watcher = watch(resolve(propsPath), () => {
-      viteServer.ws.send({ type: "custom", event: "areia:props" });
-    });
-    yield* Effect.addFinalizer(() => Effect.sync(() => watcher.close()));
     yield* Effect.sync(() => process.stdout.write(`http://127.0.0.1:${port}\n`));
     yield* Effect.never;
   });
@@ -506,6 +625,9 @@ async function main(argv: readonly string[]): Promise<void> {
       break;
     case "ReplayMp4":
       await runReplayMp4(parsed.manifest, parsed.out);
+      break;
+    case "Status":
+      await runStatus();
       break;
   }
 }

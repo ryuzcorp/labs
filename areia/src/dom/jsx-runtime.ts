@@ -2,6 +2,7 @@ import { Fragment } from "./vnode.ts";
 import type { VNode } from "./vnode.ts";
 
 export { Fragment };
+export type { JSX } from "./jsx-types.ts";
 
 type Component = (props: Record<string, unknown>) => unknown;
 
@@ -39,6 +40,9 @@ function normalizeChildren(children: unknown): VNode[] {
 }
 
 function normalizeResult(result: unknown): VNode {
+  if (result === null || result === undefined || typeof result === "boolean") {
+    return { kind: "fragment", children: [] };
+  }
   if (Array.isArray(result)) {
     return { kind: "fragment", children: normalizeChildren(result) };
   }
@@ -67,14 +71,4 @@ export function jsx(type: unknown, props?: Record<string, unknown> | null, _key?
 
 export function jsxs(type: unknown, props?: Record<string, unknown> | null, key?: unknown): VNode {
   return jsx(type, props, key);
-}
-
-export namespace JSX {
-  export type Element = VNode;
-  export interface ElementProps {
-    readonly [key: string]: unknown;
-  }
-  export interface IntrinsicElements {
-    [tag: string]: ElementProps;
-  }
 }

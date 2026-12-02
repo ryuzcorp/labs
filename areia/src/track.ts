@@ -22,7 +22,12 @@ export interface Track {
 
 const isEase = (ease: unknown): ease is Ease => ease === "linear" || ease === "outCubic"
 
-const applyEase = (ease: Ease, t: number): number => ease === "linear" ? t : 1 - (1 - t) ** 3
+// Plain multiplication, not `**`: IEEE products round identically on every engine; pow does not.
+const applyEase = (ease: Ease, t: number): number => {
+  if (ease === "linear") return t
+  const u = 1 - t
+  return 1 - u * u * u
+}
 
 const validate = (frames: readonly Keyframe[]): void => {
   if (frames.length === 0) {

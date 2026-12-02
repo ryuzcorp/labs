@@ -7,7 +7,7 @@ import { CaptureFailed } from "./errors.ts";
 import { ManifestInvalid } from "./errors.ts";
 import { serveBundle } from "./serve.ts";
 import { verifyManifest } from "./manifest.ts";
-import type { RenderManifestV1 } from "./manifest.ts";
+import type { RenderManifestV2 } from "./manifest.ts";
 
 export interface CaptureFramesInput {
   readonly manifestPath: string;
@@ -27,12 +27,12 @@ function toCaptureFailed(error: unknown, what: string): CaptureFailed {
 
 interface AreiaWindow {
   readonly __areia?: {
-    readonly renderFrame: (index: number) => Promise<void>;
+    readonly renderFrame: (index: number) => Promise<string>;
   };
 }
 
 function captureInto(
-  manifest: RenderManifestV1,
+  manifest: RenderManifestV2,
   directory: string,
   frames: readonly number[],
   outDir: string,
@@ -56,7 +56,7 @@ function captureInto(
           Effect.tryPromise({
             try: () =>
               browser.newContext({
-                viewport: { width: manifest.composition.width, height: manifest.composition.height },
+                viewport: { width: manifest.scene.width, height: manifest.scene.height },
                 deviceScaleFactor: 1,
                 locale: "en-US",
                 timezoneId: "UTC",
@@ -86,22 +86,34 @@ function captureInto(
         yield* Effect.tryPromise({
           try: () =>
             page.waitForFunction(() => (window as unknown as AreiaWindow).__areia !== undefined, null, {
-            timeout: 30_000,
-          }),
+              timeout: 30_000,
+            }),
           catch: (error) => toCaptureFailed(error, "bundle did not expose window.__areia"),
         });
         const paths: string[] = [];
         for (const frame of frames) {
-          yield* Effect.tryPromise({
-            try: () =>
+          const hash: unknown = yield* Effect.tryPromise({
+            try: (): Promise<unknown> =>
               page.evaluate(
-                (index: number) =>
+                (index: number): Promise<string> =>
                   (window as unknown as AreiaWindow).__areia?.renderFrame(index) ??
                   Promise.reject(new Error("window.__areia missing")),
                 frame,
               ),
             catch: (error) => toCaptureFailed(error, `renderFrame(${frame}) failed`),
           });
+          if (typeof hash !== "string") {
+            return yield* new CaptureFailed({ message: `renderFrame(${frame}) returned a non-string hash` });
+          }
+          const expected = manifest.checksums[frame];
+          if (expected === undefined) {
+            return yield* new CaptureFailed({ message: `frame ${frame} is outside scene.duration ${manifest.scene.duration}` });
+          }
+          if (hash !== expected) {
+            return yield* new CaptureFailed({
+              message: `state hash mismatch at frame ${frame}: expected ${expected}, got ${hash}`,
+            });
+          }
           const path = join(outDir, `frame-${String(frame).padStart(4, "0")}.png`);
           yield* Effect.tryPromise({
             try: () => page.screenshot({ type: "png", path }).then(() => undefined),

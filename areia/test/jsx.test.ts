@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { defineDomView } from "../src/dom/index.ts";
-import type { VNode } from "../src/dom/index.ts";
+import type { VNode } from "../src/dom/vnode.ts";
 import { Fragment, jsx, jsxs } from "../src/dom/jsx-runtime.ts";
-import { mountVNode } from "../src/dom/mount.ts";
+import { jsxDEV } from "../src/dom/jsx-dev-runtime.ts";
+import { mount, mountVNode } from "../src/dom/mount.ts";
 
 function container(): HTMLDivElement {
   const root = document.createElement("div");
@@ -60,26 +60,51 @@ describe("jsx", () => {
     expect(div?.getAttribute("style")).toContain("opacity:0.5");
     root.remove();
   });
+
+  test("component returning null renders nothing", () => {
+    const root = container();
+    const Nothing = (): null => null;
+    mountVNode(jsx("div", { children: jsx(Nothing, {}) }), root);
+    expect(root.querySelector("div")?.childNodes).toHaveLength(0);
+    mountVNode(jsx(Nothing, {}), root);
+    expect(root.textContent).toBe("");
+    root.remove();
+  });
+
+  test("jsxDEV matches jsx", () => {
+    const root = container();
+    mountVNode(jsxDEV("p", { children: "dev" }, undefined, false, undefined, undefined), root);
+    expect(root.querySelector("p")?.textContent).toBe("dev");
+    root.remove();
+  });
 });
 
-describe("defineDomView", () => {
-  test("mount writes the frame string and replaces it on the next mount", () => {
-    const composition = {
-      id: "test",
-      width: 2,
-      height: 2,
-      fps: 1,
-      durationInFrames: 2,
-      tracks: {},
-      sampleFrame: (): { label: string } => ({ label: "" }),
-    } as never;
-    const view = defineDomView(composition, (frame: { label: string }): VNode => jsx("p", { children: frame.label }));
+describe("mount", () => {
+  test("replaces previous content", () => {
     const root = container();
-    view.mount(root, { label: "one" });
+    mount(root, jsx("p", { children: "one" }));
     expect(root.textContent).toBe("one");
-    view.mount(root, { label: "two" });
+    mount(root, jsx("p", { children: "two" }));
     expect(root.textContent).toBe("two");
     expect(root.querySelectorAll("p")).toHaveLength(1);
+    root.remove();
+  });
+
+  test("null and undefined mount nothing", () => {
+    const root = container();
+    mount(root, jsx("span", { children: "x" }));
+    mount(root, null);
+    expect(root.textContent).toBe("");
+    mount(root, undefined);
+    expect(root.textContent).toBe("");
+    root.remove();
+  });
+
+  test("rejects non-vnode objects", () => {
+    const root = container();
+    expect(() => mount(root, { kind: "bogus" })).toThrow(TypeError);
+    expect(() => mount(root, 42 as unknown as null)).not.toThrow();
+    expect(root.textContent).toBe("42");
     root.remove();
   });
 });

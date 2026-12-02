@@ -6,12 +6,15 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { ManifestInvalid } from "../src/render/errors.ts";
 import { verifyDirectory } from "../src/render/manifest.ts";
+import type { RenderManifestV2 } from "../src/render/manifest.ts";
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function writeFakeBundle(dir: string, files: Record<string, string>): void {
+const CHECKSUMS = ["ab".repeat(8), "cd".repeat(8)];
+
+function writeFakeBundle(dir: string, files: Record<string, string>, checksums: readonly string[] = CHECKSUMS): void {
   for (const [rel, content] of Object.entries(files)) {
     const full = join(dir, ...rel.split("/"));
     mkdirSync(join(full, ".."), { recursive: true });
@@ -20,10 +23,11 @@ function writeFakeBundle(dir: string, files: Record<string, string>): void {
   const listed = Object.keys(files)
     .sort()
     .map((path) => ({ path, sha256: sha256Hex(readFileSync(join(dir, ...path.split("/")))) }));
-  const manifest = {
-    version: 1,
-    composition: { id: "test", width: 64, height: 64, fps: 30, durationInFrames: 2 },
-    input: { hello: "world" },
+  const manifest: RenderManifestV2 = {
+    version: 2,
+    scene: { name: "test", width: 64, height: 64, fps: 30, duration: 2 },
+    input: { props: { hello: "world" }, prepared: {} },
+    checksums: [...checksums],
     entries: { html: "bundle/index.html", js: "bundle/headless.mjs" },
     files: listed,
     renderer: {
@@ -61,11 +65,18 @@ function makeBundle(): string {
   return dir;
 }
 
+function rewriteManifest(dir: string, edit: (raw: Record<string, unknown>) => Record<string, unknown>): void {
+  const raw = JSON.parse(readFileSync(join(dir, "render.json"), "utf8")) as Record<string, unknown>;
+  writeFileSync(join(dir, "render.json"), JSON.stringify(edit(raw)));
+}
+
 describe("manifest verify", () => {
   test("verifies a valid bundle", async () => {
     const dir = makeBundle();
     const verified = await Effect.runPromise(verifyDirectory(dir));
-    expect(verified.manifest.composition.id).toBe("test");
+    expect(verified.manifest.version).toBe(2);
+    expect(verified.manifest.scene.name).toBe("test");
+    expect(verified.manifest.checksums).toHaveLength(2);
     expect(verified.directory).toBe(dir);
     expect(verified.manifest.entries.html).toBe("bundle/index.html");
   });
@@ -80,14 +91,10 @@ describe("manifest verify", () => {
 
   test("../secret in the file list fails", async () => {
     const dir = makeBundle();
-    const raw = JSON.parse(readFileSync(join(dir, "render.json"), "utf8")) as {
-      readonly files: readonly { readonly path: string; readonly sha256: string }[];
-    };
-    const tampered = {
+    rewriteManifest(dir, (raw) => ({
       ...raw,
-      files: [...raw.files, { path: "../secret", sha256: "0".repeat(64) }],
-    };
-    writeFileSync(join(dir, "render.json"), JSON.stringify(tampered));
+      files: [...(raw["files"] as readonly unknown[]), { path: "../secret", sha256: "0".repeat(64) }],
+    }));
     const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
     expect(failure).toBeInstanceOf(ManifestInvalid);
     expect(failure._tag).toBe("ManifestInvalid");
@@ -95,15 +102,37 @@ describe("manifest verify", () => {
 
   test("entries missing from files fail", async () => {
     const dir = makeBundle();
-    const raw = JSON.parse(readFileSync(join(dir, "render.json"), "utf8")) as {
-      readonly files: readonly { readonly path: string; readonly sha256: string }[];
-    };
-    const tampered = {
+    rewriteManifest(dir, (raw) => ({
       ...raw,
-      files: raw.files.filter((file) => file.path !== "bundle/headless.mjs"),
-    };
-    writeFileSync(join(dir, "render.json"), JSON.stringify(tampered));
+      files: (raw["files"] as readonly { readonly path: string }[]).filter(
+        (file) => file.path !== "bundle/headless.mjs",
+      ),
+    }));
     const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
+    expect(failure._tag).toBe("ManifestInvalid");
+  });
+
+  test("non-hex checksum fails ManifestInvalid", async () => {
+    const dir = makeBundle();
+    rewriteManifest(dir, (raw) => ({ ...raw, checksums: ["not-a-hex-string!!", "cd".repeat(8)] }));
+    const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
+    expect(failure).toBeInstanceOf(ManifestInvalid);
+    expect(failure._tag).toBe("ManifestInvalid");
+  });
+
+  test("checksums length mismatch fails ManifestInvalid", async () => {
+    const dir = makeBundle();
+    rewriteManifest(dir, (raw) => ({ ...raw, checksums: ["ab".repeat(8)] }));
+    const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
+    expect(failure).toBeInstanceOf(ManifestInvalid);
+    expect(failure._tag).toBe("ManifestInvalid");
+  });
+
+  test("wrong version fails ManifestInvalid", async () => {
+    const dir = makeBundle();
+    rewriteManifest(dir, (raw) => ({ ...raw, version: 1 }));
+    const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
+    expect(failure).toBeInstanceOf(ManifestInvalid);
     expect(failure._tag).toBe("ManifestInvalid");
   });
 });

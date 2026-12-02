@@ -8,6 +8,7 @@ export default defineConfig({
     "dom/jsx-dev-runtime": "src/dom/jsx-dev-runtime.ts",
     "render/index": "src/render/index.ts",
     "alchemy/index": "src/alchemy/index.ts",
+    "testing/index": "src/testing/index.ts",
     cli: "src/cli.ts",
   },
   dts: { tsconfig: "./tsconfig.lib.json" },

@@ -2,7 +2,7 @@ import { Schema } from "effect"
 
 export class FrameOutOfRange extends Schema.TaggedError<FrameOutOfRange>()("FrameOutOfRange", {
   frame: Schema.Number,
-  durationInFrames: Schema.Number,
+  duration: Schema.Number,
 }) {}
 
 export class PropsInvalid extends Schema.TaggedError<PropsInvalid>()("PropsInvalid", {
@@ -17,10 +17,15 @@ export class InputInvalid extends Schema.TaggedError<InputInvalid>()("InputInval
   message: Schema.String,
 }) {}
 
-export class CompositionInvalid extends Schema.TaggedError<CompositionInvalid>()("CompositionInvalid", {
+export class SceneInvalid extends Schema.TaggedError<SceneInvalid>()("SceneInvalid", {
   message: Schema.String,
 }) {}
 
 export class TrackInvalid extends Schema.TaggedError<TrackInvalid>()("TrackInvalid", {
   message: Schema.String,
+}) {}
+
+export class CueOutOfRange extends Schema.TaggedError<CueOutOfRange>()("CueOutOfRange", {
+  message: Schema.String,
+  frame: Schema.Number,
 }) {}

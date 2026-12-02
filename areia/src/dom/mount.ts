@@ -99,3 +99,24 @@ export function mountVNode(vnode: VNode, parent: ParentNode): void {
     }
   }
 }
+
+function isVNode(value: unknown): value is VNode {
+  if (typeof value !== "object" || value === null) return false;
+  if (!("kind" in value)) return false;
+  const kind: unknown = value.kind;
+  return kind === "element" || kind === "text" || kind === "fragment";
+}
+
+export function mount(container: ParentNode, node: unknown): void {
+  container.replaceChildren();
+  if (node === null || node === undefined || typeof node === "boolean") return;
+  if (typeof node === "string" || typeof node === "number") {
+    container.appendChild(document.createTextNode(String(node)));
+    return;
+  }
+  if (isVNode(node)) {
+    mountVNode(node, container);
+    return;
+  }
+  throw new TypeError(`mount() expects a VNode or primitive, got ${typeof node}`);
+}

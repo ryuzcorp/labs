@@ -2,7 +2,7 @@ import { jsx } from "./jsx-runtime.ts";
 import type { VNode } from "./vnode.ts";
 
 export { Fragment } from "./jsx-runtime.ts";
-export type { JSX } from "./jsx-runtime.ts";
+export type { JSX } from "./jsx-types.ts";
 
 export function jsxDEV(
   type: unknown,

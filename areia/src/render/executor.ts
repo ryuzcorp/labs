@@ -86,12 +86,12 @@ export const RenderExecutorLive = Layer.effect(
             }).pipe(Effect.ensuring(cleanup));
           }
           return yield* Effect.gen(function* () {
-            const duration = manifest.composition.durationInFrames;
+            const duration = manifest.scene.duration;
             yield* captureFrames(Array.from({ length: duration }, (_, index) => index));
             yield* encoder
               .encodeMp4({
                 framesDir,
-                fps: manifest.composition.fps,
+                fps: manifest.scene.fps,
                 frameCount: duration,
                 outPath: ctx.outPath,
               })
