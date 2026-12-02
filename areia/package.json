@@ -47,6 +47,14 @@
     "./testing": {
       "types": "./dist/testing/index.d.mts",
       "import": "./dist/testing/index.mjs"
+    },
+    "./export": {
+      "types": "./dist/export/index.d.mts",
+      "import": "./dist/export/index.mjs"
+    },
+    "./renderer/html-canvas": {
+      "types": "./dist/renderer/html-canvas.d.mts",
+      "import": "./dist/renderer/html-canvas.mjs"
     }
   },
   "scripts": {
@@ -64,6 +72,7 @@
     "@stylexjs/unplugin": "0.19.2",
     "alchemy": "2.0.0-beta.87",
     "effect": "4.1.7",
+    "mediabunny": "1.66.5",
     "playwright": "1.65.1",
     "vite": "8.4.0"
   },

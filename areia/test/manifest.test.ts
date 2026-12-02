@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { ManifestInvalid } from "../src/render/errors.ts";
 import { verifyDirectory } from "../src/render/manifest.ts";
-import type { RenderManifestV3 } from "../src/render/manifest.ts";
+import type { RenderManifestV4 } from "../src/render/manifest.ts";
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -23,8 +23,8 @@ function writeFakeBundle(dir: string, files: Record<string, string>, checksums: 
   const listed = Object.keys(files)
     .sort()
     .map((path) => ({ path, sha256: sha256Hex(readFileSync(join(dir, ...path.split("/")))) }));
-  const manifest: RenderManifestV3 = {
-    version: 3,
+  const manifest: RenderManifestV4 = {
+    version: 4,
     timeline: { name: "test", width: 64, height: 64, frameRate: 30, duration: 2 },
     input: { params: { hello: "world" }, prepared: {} },
     checksums: [...checksums],
@@ -34,18 +34,18 @@ function writeFakeBundle(dir: string, files: Record<string, string>, checksums: 
       areia: "0.1.0",
       playwright: "1.65.1",
       chromium: "159.0.8154.6",
+      id: "html-canvas",
       capture: {
         locale: "en-US",
         timezone: "UTC",
         deviceScaleFactor: 1,
-        colorScheme: "light",
-        reducedMotion: "reduce",
       },
     },
     encoding: {
-      ffmpeg: "ffmpeg version n9.1",
-      codec: "libx264",
-      pixelFormat: "yuv420p",
+      encoder: "webcodecs",
+      codec: "avc",
+      bitrate: 8_000_000,
+      container: "mp4",
       frameRate: 30,
       width: 64,
       height: 64,
@@ -74,10 +74,25 @@ describe("manifest verify", () => {
   test("verifies a valid bundle", async () => {
     const dir = makeBundle();
     const verified = await Effect.runPromise(verifyDirectory(dir));
-    expect(verified.manifest.version).toBe(3);
+    expect(verified.manifest.version).toBe(4);
     expect(verified.manifest.timeline.name).toBe("test");
     expect(verified.manifest.timeline.frameRate).toBe(30);
-    expect(verified.manifest.encoding.frameRate).toBe(30);
+    expect(verified.manifest.renderer.id).toBe("html-canvas");
+    expect(verified.manifest.renderer.capture).toEqual({
+      locale: "en-US",
+      timezone: "UTC",
+      deviceScaleFactor: 1,
+    });
+    expect(verified.manifest.encoding).toEqual({
+      encoder: "webcodecs",
+      codec: "avc",
+      bitrate: 8_000_000,
+      container: "mp4",
+      frameRate: 30,
+      width: 64,
+      height: 64,
+      frames: 2,
+    });
     expect(verified.manifest.checksums).toHaveLength(2);
     expect(verified.directory).toBe(dir);
     expect(verified.manifest.entries.html).toBe("bundle/index.html");
@@ -131,7 +146,48 @@ describe("manifest verify", () => {
 
   test("wrong version fails ManifestInvalid", async () => {
     const dir = makeBundle();
-    rewriteManifest(dir, (raw) => ({ ...raw, version: 2 }));
+    rewriteManifest(dir, (raw) => ({ ...raw, version: 3 }));
+    const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
+    expect(failure).toBeInstanceOf(ManifestInvalid);
+    expect(failure._tag).toBe("ManifestInvalid");
+  });
+
+  test("unexpected renderer id fails ManifestInvalid", async () => {
+    const dir = makeBundle();
+    rewriteManifest(dir, (raw) => ({
+      ...raw,
+      renderer: { ...(raw["renderer"] as Record<string, unknown>), id: "canvaskit" },
+    }));
+    const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
+    expect(failure).toBeInstanceOf(ManifestInvalid);
+    expect(failure._tag).toBe("ManifestInvalid");
+  });
+
+  test("unknown encoding codec fails ManifestInvalid", async () => {
+    const dir = makeBundle();
+    rewriteManifest(dir, (raw) => ({
+      ...raw,
+      encoding: { ...(raw["encoding"] as Record<string, unknown>), codec: "hevc" },
+    }));
+    const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
+    expect(failure).toBeInstanceOf(ManifestInvalid);
+    expect(failure._tag).toBe("ManifestInvalid");
+  });
+
+  test("ffmpeg-style encoding block fails ManifestInvalid", async () => {
+    const dir = makeBundle();
+    rewriteManifest(dir, (raw) => ({
+      ...raw,
+      encoding: {
+        ffmpeg: "ffmpeg version n9.1",
+        codec: "libx264",
+        pixelFormat: "yuv420p",
+        frameRate: 30,
+        width: 64,
+        height: 64,
+        frames: 2,
+      },
+    }));
     const failure = await Effect.runPromise(Effect.flip(verifyDirectory(dir)));
     expect(failure).toBeInstanceOf(ManifestInvalid);
     expect(failure._tag).toBe("ManifestInvalid");

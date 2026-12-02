@@ -15,8 +15,10 @@
       #marker-index button { background: none; border: none; color: #9db4ff; cursor: pointer; padding: 0; font: inherit; text-align: left; }
       #marker-index li.fired button { color: #8aff8a; }
       #inspector { margin: 8px 16px; padding: 8px; background: #1c1c1c; border-radius: 6px; max-height: 120px; overflow: auto; font-size: 12px; }
-      #errors { margin: 8px 16px; color: #ff8a8a; min-height: 1.5em; white-space: pre-wrap; }
-      button { padding: 6px 12px; }
+      #export-panel { display: flex; gap: 8px; align-items: center; padding: 0 16px 12px; font-size: 12px; }
+      #export-progress { width: 160px; }
+      #export-status { color: #9db4ff; min-width: 20ch; }
+      #export-notice { color: #ffb84d; }
     </style>
   </head>
   <body>
@@ -28,6 +30,19 @@
       <button id="next" type="button">next frame</button>
       <input id="scrub" type="range" min="0" max="0" value="0" step="1" />
       <span id="frame-readout">frame 0</span>
+    </div>
+    <div id="export-panel">
+      <label for="codec">codec</label>
+      <select id="codec">
+        <option value="avc" selected>avc</option>
+        <option value="vp9">vp9</option>
+        <option value="av1">av1</option>
+      </select>
+      <button id="export" type="button">Export</button>
+      <button id="export-cancel" type="button" disabled>Cancel</button>
+      <progress id="export-progress" max="1" value="0" hidden></progress>
+      <span id="export-status" aria-live="polite"></span>
+      <span id="export-notice" hidden>Export needs Chrome 157+ (HTML-in-Canvas)</span>
     </div>
     <ol id="marker-index" aria-label="marker index"></ol>
     <pre id="inspector">{}</pre>

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
@@ -12,7 +11,9 @@ import { build } from "vite";
 import { BuildFailed } from "./errors.ts";
 import { ManifestInvalid } from "./errors.ts";
 import type { AnyTimeline, Snapshot } from "../index.ts";
-import type { FrozenModule, RenderManifestV3 } from "./manifest.ts";
+import type { FrozenModule, RenderManifestV4 } from "./manifest.ts";
+import { defaultEncodeSettings } from "../export/index.ts";
+import type { VideoCodec } from "../export/index.ts";
 import {
   buildManifestObject,
   coerceFrozenModule,
@@ -40,12 +41,13 @@ export interface FreezeInput {
     readonly prepared: Readonly<Record<string, unknown>>;
   };
   readonly destination: string;
+  readonly codec: VideoCodec;
 }
 
 export interface FreezeResult {
   readonly id: string;
   readonly directory: string;
-  readonly manifest: RenderManifestV3;
+  readonly manifest: RenderManifestV4;
   readonly htmlPath: string;
   readonly jsPath: string;
 }
@@ -57,6 +59,8 @@ function sourceAliases(pkgRoot: string): readonly { readonly find: string | RegE
     { find: "areia/dom/jsx-dev-runtime", replacement: join(pkgRoot, "src/dom/jsx-dev-runtime.ts") },
     { find: "areia/dom/jsx-runtime", replacement: join(pkgRoot, "src/dom/jsx-runtime.ts") },
     { find: "areia/dom", replacement: join(pkgRoot, "src/dom/index.ts") },
+    { find: "areia/export", replacement: join(pkgRoot, "src/export/index.ts") },
+    { find: "areia/renderer/html-canvas", replacement: join(pkgRoot, "src/renderer/html-canvas.ts") },
     { find: /^areia$/, replacement: join(pkgRoot, "src/index.ts") },
   ];
 }
@@ -101,20 +105,7 @@ function readPlaywrightVersion(_pkgRoot: string): string {
   throw new BuildFailed({ message: "cannot read playwright version" });
 }
 
-function readFfmpegVersion(): string {
-  try {
-    const result = spawnSync("ffmpeg", ["-version"], { encoding: "utf8" });
-    if (result.error !== undefined) throw result.error;
-    if (result.status !== 0) throw new Error(`ffmpeg -version exited with code ${result.status}`);
-    const first = String(result.stdout).split("\n", 1)[0];
-    if (first === "") throw new Error("empty ffmpeg -version output");
-    return first;
-  } catch (error) {
-    throw new BuildFailed({
-      message: `ffmpeg not found: ${error instanceof Error ? error.message : String(error)}`,
-    });
-  }
-}
+/** Playwright version for the manifest renderer block. */
 
 async function buildHeadlessBundle(
   timelineAbs: string,
@@ -165,27 +156,70 @@ function browserEntrySource(timelineAbs: string, stylexCssAbs: string): string {
 import * as Effect from "effect/Effect";
 import timeline from ${JSON.stringify(timelineAbs)};
 import { Video } from "areia";
-import { mount } from "areia/dom";
+import { defaultEncodeSettings, exportVideo, mediabunnySink, renderStill } from "areia/export";
+import type { ExportReport, VideoCodec } from "areia/export";
+import { htmlCanvas } from "areia/renderer/html-canvas";
 import ${JSON.stringify(stylexCssAbs)};
 
-const stage = document.getElementById("stage")!;
-const snapshot = Effect.runSync(Video.restore(timeline, window.__areiaInput));
-async function renderFrame(index: number): Promise<string> {
-  const rendered = Video.render(snapshot, index) as {
-    readonly node: unknown;
-    readonly sample: { readonly hash: string };
-    readonly _tag?: string;
-  };
-  if (typeof rendered._tag === "string") throw new Error(\`frame out of range: \${String(index)}\`);
-  mount(stage, rendered.node);
-  await document.fonts.ready;
-  await Promise.all([...document.images].map((img) => img.decode().catch(() => undefined)));
-  const { promise, resolve } = Promise.withResolvers<void>();
-  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-  await promise;
-  return rendered.sample.hash;
+declare global {
+  interface Window {
+    __areiaInput: unknown;
+    __areiaWrite: (base64: string, position: number) => Promise<void>;
+    __areiaProgress: (index: number, total: number) => void;
+    __areia: {
+      readonly ready: Promise<void>;
+      readonly exportVideo: (args: {
+        readonly checksums: readonly string[];
+        readonly settings: { readonly codec: VideoCodec; readonly bitrate: number; readonly container: "mp4" | "webm" };
+      }) => Promise<ExportReport>;
+      readonly renderStill: (frame: number) => Promise<string>;
+    };
+  }
 }
-window.__areia = { renderFrame, ready: document.fonts.ready.then(() => undefined) };
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+const snapshot = Effect.runSync(Video.restore(timeline, window.__areiaInput));
+
+window.__areia = {
+  ready: document.fonts.ready.then(() => undefined),
+  exportVideo: async (args) => {
+    const renderer = htmlCanvas();
+    const sink = await mediabunnySink({
+      size: { width: timeline.resolution.width, height: timeline.resolution.height },
+      frameRate: timeline.frameRate,
+      settings: { ...defaultEncodeSettings, ...args.settings },
+      write: (chunk, position) => window.__areiaWrite(toBase64(chunk), position),
+    });
+    try {
+      return await exportVideo({
+        snapshot,
+        renderer,
+        sink,
+        onFrame: (sample, index, total) => {
+          const expected = args.checksums[index];
+          if (expected !== undefined && sample.hash !== expected) {
+            throw new Error(\`sample hash mismatch at frame \${String(index)}: expected \${expected}, got \${sample.hash}\`);
+          }
+          window.__areiaProgress(index, total);
+        },
+      });
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "ExportUnsupported") {
+        throw new Error(\`ExportUnsupported: \${error instanceof Error ? error.message : String(error)}\`);
+      }
+      throw error;
+    }
+  },
+  renderStill: async (frame) => toBase64(await renderStill({ snapshot, renderer: htmlCanvas(), frame })),
+};
 `;
 }
 
@@ -262,8 +296,7 @@ async function doFreeze(input: FreezeInput): Promise<FreezeResult> {
   const inRepoSource = import.meta.url.includes("/src/render/");
   const areiaVersion = readPackageVersion(packageRoot);
   const playwrightVersion = readPlaywrightVersion(packageRoot);
-  const ffmpegVersion = readFfmpegVersion();
-  const { timeline, encoded } = input;
+  const { timeline, encoded, codec } = input;
 
   const bundleDir = join(destination, "bundle");
   await mkdir(bundleDir, { recursive: true });
@@ -311,18 +344,18 @@ async function doFreeze(input: FreezeInput): Promise<FreezeResult> {
       areia: areiaVersion,
       playwright: playwrightVersion,
       chromium: CHROMIUM_VERSION,
+      id: "html-canvas",
       capture: {
         locale: "en-US",
         timezone: "UTC",
         deviceScaleFactor: 1,
-        colorScheme: "light",
-        reducedMotion: "reduce",
       },
     },
     encoding: {
-      ffmpeg: ffmpegVersion,
-      codec: "libx264",
-      pixelFormat: "yuv420p",
+      encoder: "webcodecs",
+      codec,
+      bitrate: defaultEncodeSettings.bitrate,
+      container: "mp4",
       frameRate: timeline.frameRate,
       width: timeline.width,
       height: timeline.height,

@@ -14,13 +14,13 @@ import { InMemory, RenderJobs } from "./alchemy/index.ts";
 import { Video } from "./index.ts";
 import type { AnyTimeline, Snapshot } from "./index.ts";
 import {
-  EncoderLive,
-  FrameCaptureLive,
   freezeEntry,
   loadFrozen,
   RenderContext,
   RenderExecutorLive,
+  VideoHostLive,
 } from "./render/index.ts";
+import type { VideoCodec } from "./export/index.ts";
 
 export type ParsedArgs =
   | { readonly _tag: "Help" }
@@ -32,6 +32,7 @@ export type ParsedArgs =
       readonly params: string;
       readonly out: string;
       readonly replayDir: string;
+      readonly codec: VideoCodec;
     }
   | { readonly _tag: "Inspect"; readonly manifest: string; readonly frame: number }
   | { readonly _tag: "ReplayPng"; readonly manifest: string; readonly frame: number; readonly out: string }
@@ -68,6 +69,17 @@ function parseFrame(raw: string | null): number | null {
   return frame;
 }
 
+function parseCodec(raw: string | null): VideoCodec | null {
+  if (raw === null) return "avc";
+  switch (raw) {
+    case "avc":
+    case "vp9":
+    case "av1":
+      return raw;
+    default:
+      return null;
+  }
+}
 export function replayDirForOut(out: string): string {
   const ext = extname(out);
   const base = ext.length > 0 ? out.slice(0, -ext.length) : out;
@@ -111,7 +123,9 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     if (params === null) return { _tag: "ArgsError", stage: "args", message: "render requires --params <file>" };
     const out = takeFlag(rest, ["--out"]);
     if (out === null) return { _tag: "ArgsError", stage: "args", message: "render requires --out <file>" };
-    return { _tag: "Render", entry, params, out, replayDir: replayDirForOut(out) };
+    const codec = parseCodec(takeFlag(rest, ["--codec"]));
+    if (codec === null) return { _tag: "ArgsError", stage: "args", message: "render requires --codec to be avc, vp9 or av1" };
+    return { _tag: "Render", entry, params, out, replayDir: replayDirForOut(out), codec };
   }
   if (command === "inspect") {
     const manifest = firstPositional(rest);
@@ -160,7 +174,10 @@ const STAGE_BY_TAG: Record<string, string> = {
   BuildFailed: "build",
   ManifestInvalid: "manifest",
   CaptureFailed: "capture",
+  RenderFailed: "capture",
   EncodingFailed: "encoding",
+  ExportUnsupported: "encoding",
+  ExportAborted: "job",
   FrameOutOfRange: "frame",
 };
 
@@ -215,11 +232,10 @@ export function printHelp(): void {
   process.stdout.write(
     [
       "areia dev <entry.timeline.tsx> --params <file> [--port N]",
-      "areia render <entry.timeline.tsx> --params <file> --out <file.mp4>",
+      "areia render <entry.timeline.tsx> --params <file> --out <file.mp4> [--codec avc|vp9|av1]",
       "areia inspect <render.json> --frame N",
       "areia replay <render.json> --frame N --out <file.png>",
-      "areia replay <render.json> --out <file.mp4>",
-      "areia status",
+      "areia replay <render.json> --out <file.mp4>   (re-encodes with the codec recorded in render.json)",
       "areia --help",
       "",
     ].join("\n"),
@@ -241,6 +257,8 @@ export function sourceAliases(): readonly { readonly find: string; readonly repl
     { find: "areia/dom/jsx-dev-runtime", replacement: resolve(pkg, "src/dom/jsx-dev-runtime.ts") },
     { find: "areia/dom/jsx-runtime", replacement: resolve(pkg, "src/dom/jsx-runtime.ts") },
     { find: "areia/dom", replacement: resolve(pkg, "src/dom/index.ts") },
+    { find: "areia/export", replacement: resolve(pkg, "src/export/index.ts") },
+    { find: "areia/renderer/html-canvas", replacement: resolve(pkg, "src/renderer/html-canvas.ts") },
     { find: "areia", replacement: resolve(pkg, "src/index.ts") },
   ];
 }
@@ -337,7 +355,7 @@ function renderLayer(manifestPath: string, outPath: string): Layer.Layer<RenderJ
   return InMemory.pipe(
     Layer.provide(RenderExecutorLive),
     Layer.provide(
-      Layer.mergeAll(FrameCaptureLive, EncoderLive, Layer.succeed(RenderContext, { manifestPath, outPath })),
+      Layer.mergeAll(VideoHostLive, Layer.succeed(RenderContext, { manifestPath, outPath })),
     ),
   );
 }
@@ -347,6 +365,7 @@ async function freezeSnapshot(
   timeline: AnyTimeline,
   encoded: Snapshot["encoded"],
   destination: string,
+  codec: VideoCodec,
 ): Promise<string> {
   const program = freezeEntry({
     entry: resolve(entry),
@@ -359,6 +378,7 @@ async function freezeSnapshot(
     },
     encoded,
     destination: resolve(destination),
+    codec,
   });
   const frozen = await Effect.runPromise(program).catch((error: unknown): never => failTagged(error));
   return frozen.id;
@@ -386,7 +406,7 @@ async function manifestDigest(manifestPath: string): Promise<string> {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-async function runRender(entry: string, paramsPath: string, out: string, replayDir: string): Promise<void> {
+async function runRender(entry: string, paramsPath: string, out: string, replayDir: string, codec: VideoCodec): Promise<void> {
   const outAbs = resolve(out);
   const replayAbs = resolve(replayDir);
   if (existsSync(outAbs)) fail("args", `output exists: ${out}`);
@@ -404,7 +424,7 @@ async function runRender(entry: string, paramsPath: string, out: string, replayD
   const snapshot = await Effect.runPromise(Video.prepare(timeline, rawParams)).catch((error: unknown): never =>
     failTagged(error),
   );
-  const manifestId = await freezeSnapshot(entry, timeline, snapshot.encoded, replayAbs);
+  const manifestId = await freezeSnapshot(entry, timeline, snapshot.encoded, replayAbs, codec);
   await mkdir(dirname(outAbs), { recursive: true });
   const finalPath = await runJob(manifestId, join(replayAbs, "render.json"), outAbs, { _tag: "Mp4" });
   process.stdout.write(`${finalPath}\n`);
@@ -622,7 +642,7 @@ async function main(argv: readonly string[]): Promise<void> {
       await runDev(parsed.entry, parsed.params, parsed.port);
       break;
     case "Render":
-      await runRender(parsed.entry, parsed.params, parsed.out, parsed.replayDir);
+      await runRender(parsed.entry, parsed.params, parsed.out, parsed.replayDir, parsed.codec);
       break;
     case "Inspect":
       await runInspect(parsed.manifest, parsed.frame);

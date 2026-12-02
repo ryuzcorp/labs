@@ -22,8 +22,8 @@ export interface ManifestInput {
   readonly prepared: Readonly<Record<string, unknown>>;
 }
 
-export interface RenderManifestV3 {
-  readonly version: 3;
+export interface RenderManifestV4 {
+  readonly version: 4;
   readonly timeline: TimelineMeta;
   readonly input: ManifestInput;
   readonly checksums: readonly string[];
@@ -33,18 +33,18 @@ export interface RenderManifestV3 {
     readonly areia: string;
     readonly playwright: string;
     readonly chromium: string;
+    readonly id: "html-canvas";
     readonly capture: {
       readonly locale: "en-US";
       readonly timezone: "UTC";
       readonly deviceScaleFactor: 1;
-      readonly colorScheme: "light";
-      readonly reducedMotion: "reduce";
     };
   };
   readonly encoding: {
-    readonly ffmpeg: string;
-    readonly codec: "libx264";
-    readonly pixelFormat: "yuv420p";
+    readonly encoder: "webcodecs";
+    readonly codec: "avc" | "vp9" | "av1";
+    readonly bitrate: number;
+    readonly container: "mp4" | "webm";
     readonly frameRate: number;
     readonly width: number;
     readonly height: number;
@@ -86,16 +86,16 @@ function failInvalid(message: string): never {
 
 /** Manifest object with keys inserted in canonical (interface) order. */
 export function buildManifestObject(parts: {
-  readonly timeline: RenderManifestV3["timeline"];
-  readonly input: RenderManifestV3["input"];
-  readonly checksums: RenderManifestV3["checksums"];
-  readonly entries: RenderManifestV3["entries"];
-  readonly files: RenderManifestV3["files"];
-  readonly renderer: RenderManifestV3["renderer"];
-  readonly encoding: RenderManifestV3["encoding"];
-}): RenderManifestV3 {
+  readonly timeline: RenderManifestV4["timeline"];
+  readonly input: RenderManifestV4["input"];
+  readonly checksums: RenderManifestV4["checksums"];
+  readonly entries: RenderManifestV4["entries"];
+  readonly files: RenderManifestV4["files"];
+  readonly renderer: RenderManifestV4["renderer"];
+  readonly encoding: RenderManifestV4["encoding"];
+}): RenderManifestV4 {
   return {
-    version: 3,
+    version: 4,
     timeline: parts.timeline,
     input: parts.input,
     checksums: parts.checksums,
@@ -112,7 +112,7 @@ export function buildManifestObject(parts: {
  */
 export async function writeManifestFile(
   directory: string,
-  manifest: RenderManifestV3,
+  manifest: RenderManifestV4,
 ): Promise<{ readonly id: string; readonly manifestPath: string }> {
   const bytes = Buffer.from(JSON.stringify(manifest), "utf8");
   const id = sha256Hex(bytes);
@@ -122,7 +122,7 @@ export async function writeManifestFile(
 }
 
 interface VerifiedManifest {
-  readonly manifest: RenderManifestV3;
+  readonly manifest: RenderManifestV4;
   readonly directory: string;
 }
 
@@ -152,8 +152,10 @@ async function loadVerified(renderJsonPath: string): Promise<VerifiedManifest> {
     readonly checksums?: unknown;
     readonly entries?: unknown;
     readonly files?: unknown;
+    readonly renderer?: unknown;
+    readonly encoding?: unknown;
   };
-  if (m.version !== 3) {
+  if (m.version !== 4) {
     failInvalid(`unsupported manifest version: ${String(m.version)}`);
   }
   const timeline = m.timeline as {
@@ -221,6 +223,72 @@ async function loadVerified(renderJsonPath: string): Promise<VerifiedManifest> {
   if (!listed.has(entries.html) || !listed.has(entries.js)) {
     failInvalid(`manifest entries must be listed in files: ${renderJsonPath}`);
   }
+  const renderer = m.renderer as {
+    readonly areia?: unknown;
+    readonly playwright?: unknown;
+    readonly chromium?: unknown;
+    readonly id?: unknown;
+    readonly capture?: unknown;
+  } | null;
+  if (typeof renderer !== "object" || renderer === null) {
+    failInvalid(`manifest renderer must be an object: ${renderJsonPath}`);
+  }
+  for (const key of ["areia", "playwright", "chromium"] as const) {
+    if (typeof renderer[key] !== "string" || renderer[key] === "") {
+      failInvalid(`manifest renderer.${key} must be a non-empty string: ${renderJsonPath}`);
+    }
+  }
+  if (renderer.id !== "html-canvas") {
+    failInvalid(`manifest renderer.id must be "html-canvas": ${renderJsonPath}`);
+  }
+  const capture = renderer.capture as {
+    readonly locale?: unknown;
+    readonly timezone?: unknown;
+    readonly deviceScaleFactor?: unknown;
+  } | null;
+  if (
+    typeof capture !== "object" ||
+    capture === null ||
+    capture.locale !== "en-US" ||
+    capture.timezone !== "UTC" ||
+    capture.deviceScaleFactor !== 1
+  ) {
+    failInvalid(`manifest renderer.capture must be { locale: "en-US", timezone: "UTC", deviceScaleFactor: 1 }: ${renderJsonPath}`);
+  }
+  const encoding = m.encoding as {
+    readonly encoder?: unknown;
+    readonly codec?: unknown;
+    readonly bitrate?: unknown;
+    readonly container?: unknown;
+    readonly frameRate?: unknown;
+    readonly width?: unknown;
+    readonly height?: unknown;
+    readonly frames?: unknown;
+  } | null;
+  if (typeof encoding !== "object" || encoding === null) {
+    failInvalid(`manifest encoding must be an object: ${renderJsonPath}`);
+  }
+  if (encoding.encoder !== "webcodecs") {
+    failInvalid(`manifest encoding.encoder must be "webcodecs": ${renderJsonPath}`);
+  }
+  if (encoding.codec !== "avc" && encoding.codec !== "vp9" && encoding.codec !== "av1") {
+    failInvalid(`manifest encoding.codec must be avc, vp9 or av1: ${renderJsonPath}`);
+  }
+  if (typeof encoding.bitrate !== "number" || !Number.isFinite(encoding.bitrate) || encoding.bitrate <= 0) {
+    failInvalid(`manifest encoding.bitrate must be a positive number: ${renderJsonPath}`);
+  }
+  if (encoding.container !== "mp4" && encoding.container !== "webm") {
+    failInvalid(`manifest encoding.container must be mp4 or webm: ${renderJsonPath}`);
+  }
+  for (const key of ["frameRate", "width", "height", "frames"] as const) {
+    if (typeof encoding[key] !== "number" || !Number.isFinite(encoding[key])) {
+      failInvalid(`manifest encoding.${key} must be a number: ${renderJsonPath}`);
+    }
+  }
+  if (encoding.frames !== duration) {
+    failInvalid(`manifest encoding.frames ${String(encoding.frames)} does not match timeline.duration ${String(duration)}: ${renderJsonPath}`);
+  }
+
   const directory = dirname(absolute);
   const bundleDir = join(directory, "bundle");
   let bundleReal: string;
@@ -261,7 +329,7 @@ async function loadVerified(renderJsonPath: string): Promise<VerifiedManifest> {
       failInvalid(`manifest hash mismatch: ${rel}`);
     }
   }
-  return { manifest: parsed as RenderManifestV3, directory };
+  return { manifest: parsed as RenderManifestV4, directory };
 }
 
 function asManifestInvalid(error: unknown, fallback: string): ManifestInvalid {
@@ -292,7 +360,7 @@ export function verifyDirectory(dir: string): Effect.Effect<VerifiedManifest, Ma
 export type FrozenVideoApi = typeof Video;
 
 export interface LoadedFrozen {
-  readonly manifest: RenderManifestV3;
+  readonly manifest: RenderManifestV4;
   readonly timeline: AnyTimeline;
   readonly Video: FrozenVideoApi;
   readonly snapshot: Snapshot<AnyTimeline>;
@@ -373,6 +441,6 @@ export class ManifestStore extends Context.Service<ManifestStore, {
     { readonly id: string; readonly manifestPath: string },
     BuildFailed | ManifestInvalid
   >;
-  readonly verify: (renderJsonPath: string) => Effect.Effect<RenderManifestV3, ManifestInvalid>;
-  readonly read: (dir: string) => Effect.Effect<RenderManifestV3, ManifestInvalid>;
+  readonly verify: (renderJsonPath: string) => Effect.Effect<RenderManifestV4, ManifestInvalid>;
+  readonly read: (dir: string) => Effect.Effect<RenderManifestV4, ManifestInvalid>;
 }>()("areia/ManifestStore") {}

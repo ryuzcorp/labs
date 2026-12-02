@@ -56,6 +56,65 @@ describe("parseArgs", () => {
       params: "p.json",
       out: "out/release.mp4",
       replayDir: "out/release.areia",
+      codec: "avc",
+    });
+  });
+
+  test("render accepts --codec vp9", () => {
+    const parsed = parseArgs([
+      "render",
+      "a.timeline.tsx",
+      "--params",
+      "p.json",
+      "--out",
+      "out/release.mp4",
+      "--codec",
+      "vp9",
+    ]);
+    expect(parsed).toEqual({
+      _tag: "Render",
+      entry: "a.timeline.tsx",
+      params: "p.json",
+      out: "out/release.mp4",
+      replayDir: "out/release.areia",
+      codec: "vp9",
+    });
+  });
+
+  test("render rejects an unknown --codec", () => {
+    const parsed = parseArgs([
+      "render",
+      "a.timeline.tsx",
+      "--params",
+      "p.json",
+      "--out",
+      "out/release.mp4",
+      "--codec",
+      "h264",
+    ]);
+    expect(parsed._tag).toBe("ArgsError");
+    if (parsed._tag === "ArgsError") {
+      expect(parsed.stage).toBe("args");
+      expect(parsed.message).toContain("--codec");
+    }
+  });
+
+  test("replay mp4 takes its codec from render.json, not a flag", () => {
+    expect(parseArgs(["replay", "out/release.areia/render.json", "--out", "out/replay.mp4"])).toEqual({
+      _tag: "ReplayMp4",
+      manifest: "out/release.areia/render.json",
+      out: "out/replay.mp4",
+    });
+  });
+
+  test("replay png parses", () => {
+    expect(
+      parseArgs(["replay", "out/release.areia/render.json", "--frame", "3", "--out", "out/frame.png"]),
+    ).toEqual({
+      _tag: "ReplayPng",
+      manifest: "out/release.areia/render.json",
+      frame: 3,
+      out: "out/frame.png",
     });
   });
 
@@ -118,6 +177,27 @@ describe("formatFailure", () => {
     expect(formatFailure({ _tag: "ArgsError", stage: "args", message: "bad entry" })).toEqual({
       stage: "args",
       message: "bad entry",
+    });
+  });
+
+  test("ExportUnsupported maps to encoding", () => {
+    expect(formatFailure({ _tag: "ExportUnsupported", message: "codec avc not supported" })).toEqual({
+      stage: "encoding",
+      message: "codec avc not supported",
+    });
+  });
+
+  test("RenderFailed maps to capture", () => {
+    expect(formatFailure({ _tag: "RenderFailed", message: "frame 2 failed" })).toEqual({
+      stage: "capture",
+      message: "frame 2 failed",
+    });
+  });
+
+  test("ExportAborted maps to job", () => {
+    expect(formatFailure({ _tag: "ExportAborted", message: "interrupted" })).toEqual({
+      stage: "job",
+      message: "interrupted",
     });
   });
 });

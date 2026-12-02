@@ -1,6 +1,11 @@
 import * as Effect from "effect/Effect";
 import { Video } from "areia";
+import type { FrameSample, Snapshot } from "areia";
+import type { AnyTimeline } from "areia";
 import { mount } from "areia/dom";
+import { exportToBuffer } from "areia/export";
+import type { RenderSurface, VideoCodec } from "areia/export";
+import { htmlCanvas, supportsHtmlCanvas } from "areia/renderer/html-canvas";
 import timeline from "__areia_view";
 
 const stage = document.getElementById("stage") as HTMLElement;
@@ -14,6 +19,12 @@ const readout = document.getElementById("frame-readout") as HTMLElement;
 const markerList = document.getElementById("marker-index") as HTMLOListElement;
 const inspector = document.getElementById("inspector") as HTMLElement;
 const errors = document.getElementById("errors") as HTMLElement;
+const codecSelect = document.getElementById("codec") as HTMLSelectElement;
+const exportBtn = document.getElementById("export") as HTMLButtonElement;
+const cancelBtn = document.getElementById("export-cancel") as HTMLButtonElement;
+const progress = document.getElementById("export-progress") as HTMLProgressElement;
+const exportStatus = document.getElementById("export-status") as HTMLElement;
+const exportNotice = document.getElementById("export-notice") as HTMLElement;
 
 type ClientSnapshot = Parameters<typeof Video.render>[0];
 type ClientEncoded = Parameters<typeof Video.restore>[1];
@@ -24,6 +35,9 @@ const meta = {
   frameRate: timeline.frameRate,
   duration: timeline.duration,
 };
+
+/** HTML-in-Canvas stage when the browser paints it; otherwise DOM mount without export. */
+const canvasStage = supportsHtmlCanvas();
 
 let snapshot: ClientSnapshot | null = null;
 let frame = 0;
@@ -105,11 +119,78 @@ function renderMarkerIndex(): void {
   updateMarkerFired();
 }
 
+// Live stage surface, opened once per snapshot size. Export uses a separate
+// renderer instance so cancelling an export never touches the visible stage.
+let liveSurface: RenderSurface | null = null;
+let liveSurfaceKey = "";
+let drawChain: Promise<void> = Promise.resolve();
+
+async function ensureLiveSurface(): Promise<RenderSurface> {
+  const key = `${meta.width}x${meta.height}`;
+  if (liveSurface !== null && liveSurfaceKey === key) return liveSurface;
+  if (liveSurface !== null) {
+    liveSurface.dispose();
+    liveSurface = null;
+    liveSurfaceKey = "";
+  }
+  const surface = await htmlCanvas({ host: stage }).open({ width: meta.width, height: meta.height });
+  liveSurface = surface;
+  liveSurfaceKey = key;
+  // The renderer positions its canvas off-screen; the viewer shows it, scaled
+  // to fit by the #stage transform in fitStage.
+  const canvas = stage.querySelector("canvas");
+  if (canvas !== null) {
+    canvas.style.position = "relative";
+    canvas.style.left = "0";
+    canvas.style.top = "0";
+    canvas.style.display = "block";
+    canvas.style.width = `${meta.width}px`;
+    canvas.style.height = `${meta.height}px`;
+  }
+  return surface;
+}
+
+function drawStage(node: unknown, sample: FrameSample): void {
+  if (!canvasStage) {
+    try {
+      mount(stage, node);
+    } catch (error: unknown) {
+      showError("capture", messageOf(error));
+    }
+    return;
+  }
+  const run = async (): Promise<void> => {
+    let surface: RenderSurface;
+    try {
+      surface = await ensureLiveSurface();
+    } catch (error: unknown) {
+      showError("capture", messageOf(error));
+      return;
+    }
+    try {
+      await surface.draw(node, sample);
+    } catch (error: unknown) {
+      // Keep the last good frame on screen; report the failure.
+      showError("capture", messageOf(error));
+      return;
+    }
+    if (errors.textContent !== null && errors.textContent.startsWith("capture:")) {
+      errors.textContent = "";
+    }
+  };
+  // Serialize draws so rapid scrubbing cannot paint frames out of order; a
+  // rejection never breaks the chain.
+  drawChain = drawChain.then(run).then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
 function showFrame(index: number): void {
   if (snapshot === null) return;
   const result = Video.render(snapshot, index);
   if (isOutOfRange(result)) return;
-  mount(stage, result.node);
+  drawStage(result.node, result.sample);
   frame = result.sample.frame;
   readout.textContent = `frame ${result.sample.frame} · ${result.sample.timecode} · ${result.sample.hash.slice(0, 12)}`;
   scrub.value = String(frame);
@@ -186,6 +267,94 @@ window.addEventListener("keydown", (event) => {
   }
 });
 window.addEventListener("resize", () => fitStage());
+
+function selectedCodec(): VideoCodec {
+  const value = codecSelect.value;
+  return value === "vp9" || value === "av1" ? value : "avc";
+}
+
+function tagOf(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string") {
+    return error._tag;
+  }
+  return null;
+}
+
+function exportStageOf(error: unknown): string {
+  const tag = tagOf(error);
+  if (tag === "ExportUnsupported") return "encode";
+  if (tag === "RenderFailed") return "capture";
+  if (tag === "ExportAborted") return "job";
+  return "encode";
+}
+
+let exporting = false;
+let exportAbort: AbortController | null = null;
+
+function downloadFile(bytes: Uint8Array, mimeType: string): void {
+  const ext = mimeType.includes("webm") ? "webm" : "mp4";
+  const safe = timeline.name.replace(/[^A-Za-z0-9._-]+/g, "_");
+  const blob = new Blob([bytes.slice().buffer as ArrayBuffer], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${safe}.${ext}`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+async function runExport(): Promise<void> {
+  if (exporting || snapshot === null || !canvasStage) return;
+  // ClientSnapshot fixes S to unknown; the export loop only needs the AnyTimeline shape.
+  const exportSnapshot: Snapshot<AnyTimeline> = snapshot as Snapshot<AnyTimeline>;
+  const codec = selectedCodec();
+  exporting = true;
+  exportAbort = new AbortController();
+  exportBtn.disabled = true;
+  cancelBtn.disabled = false;
+  progress.hidden = false;
+  progress.max = meta.duration;
+  progress.value = 0;
+  exportStatus.textContent = `encoding ${codec}…`;
+  try {
+    const { bytes, mimeType } = await exportToBuffer({
+      snapshot: exportSnapshot,
+      renderer: htmlCanvas(),
+      settings: { codec },
+      signal: exportAbort.signal,
+      onFrame: (_sample, index, total) => {
+        progress.max = total;
+        progress.value = index + 1;
+        exportStatus.textContent = `frame ${index + 1} / ${total}`;
+      },
+    });
+    downloadFile(bytes, mimeType);
+    exportStatus.textContent = `done · ${meta.duration} frames`;
+  } catch (error: unknown) {
+    if (tagOf(error) === "ExportAborted") {
+      showError("job", "interrupted");
+      exportStatus.textContent = "cancelled";
+    } else {
+      showError(exportStageOf(error), messageOf(error));
+      exportStatus.textContent = "failed";
+    }
+  } finally {
+    exporting = false;
+    exportAbort = null;
+    exportBtn.disabled = !canvasStage;
+    cancelBtn.disabled = true;
+    progress.hidden = true;
+  }
+}
+
+exportBtn.addEventListener("click", () => {
+  void runExport();
+});
+cancelBtn.addEventListener("click", () => {
+  exportAbort?.abort();
+});
 
 function stageOf(error: unknown): string {
   if (typeof error === "object" && error !== null && "_tag" in error) {
@@ -271,6 +440,10 @@ if (hot !== undefined) {
   });
 }
 
+if (!canvasStage) {
+  exportBtn.disabled = true;
+  exportNotice.hidden = false;
+}
 stage.style.width = `${meta.width}px`;
 stage.style.height = `${meta.height}px`;
 scrub.min = "0";

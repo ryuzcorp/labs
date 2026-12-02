@@ -3,21 +3,36 @@
 Areia makes videos from typed timelines. You declare a timeline with
 `Timeline.define({...}).make({...})`: a params schema, a state schema, markers folded
 by `evolve`, derived read models, and a `view` that renders each frame to the
-DOM. The CLI captures frames in Chromium and encodes them with FFmpeg.
+DOM. One export pipeline turns those views into video bytes, unchanged whether
+it runs in your browser or in headless Chromium on the server:
+
+```text
+Video.render(snapshot, i) ──node + sample──▶ Renderer surface ──RenderedFrame──▶ VideoSink (Mediabunny) ──▶ MP4 bytes
+```
+
+Renderers are pluggable. HTML-in-Canvas (`drawElementImage`, Chrome 157+, on by
+default) is the first; CanvasKit (Skia WASM, Node + every browser) can be added
+later as one new module without touching the export loop, the sink, the host,
+the manifest or the CLI.
 
 Supported Node: `>=24` (developed on 24.22).
 
-Chromium comes from Playwright, not the system browser:
+Chromium comes from Playwright (pinned: Chromium 159), not the system browser:
 
 ```bash
 bunx playwright install chromium
 ```
 
-FFmpeg must provide `libx264`, and `ffprobe` must be installed alongside it.
+Encoding runs on WebCodecs, which only exists in secure contexts (`https:` or
+`http://localhost` / `http://127.0.0.1`); the server host serves its bundle
+from `http://127.0.0.1` for exactly this reason. Available there at 1080p30:
+H.264 High (`avc1.640028`), VP9 and AV1 (no HEVC); no AAC encoder, so output
+is silent. `ffprobe` (from an FFmpeg install) is handy for checking outputs but
+is never part of the pipeline.
 
 Pinned versions: effect 4.1.7, alchemy and @alchemy.run/domain 2.0.0-beta.87,
-@stylexjs/stylex and @stylexjs/unplugin 0.19.2, vite 8.4.0, playwright 1.65.1,
-typescript 7.0.2.
+@stylexjs/stylex and @stylexjs/unplugin 0.19.2, vite 8.4.0, mediabunny 1.66.5,
+playwright 1.65.1 (Chromium 159), typescript 7.0.2.
 
 ## Concepts
 
@@ -113,34 +128,105 @@ scheduled marker with its frame and source; fired markers are marked, click one 
 seek), an inspector with state, keyframes, derived values, generators and clip
 traces, and a region for params/preparation errors. Preparation runs on
 the dev server; editing the timeline or the params file pushes a fresh snapshot
-and keeps the current frame. The stage renders at the timeline's native size
-(1920×1080) and the outer wrapper scales it down with a CSS transform.
+and keeps the current frame. Where the browser supports HTML-in-Canvas (Chrome
+157+), the stage is the `htmlCanvas()` renderer surface — the same surface the
+export uses, so preview pixels == export pixels — and the visible canvas is
+scaled to fit the viewport with CSS. Other browsers fall back to a DOM stage
+with the notice "Export needs Chrome 157+ (HTML-in-Canvas)".
+
+The viewer also exports: pick a codec (avc default, vp9, av1), press Export, and
+the live snapshot is encoded in-page via `exportToBuffer` on a separate renderer
+instance, with a progress bar (frames done / total) and Cancel, then downloaded
+as `<timeline name>.mp4` (or `.webm`):
+
+```ts
+import { exportToBuffer } from "areia/export"
+import { htmlCanvas } from "areia/renderer/html-canvas"
+
+const { bytes, mimeType } = await exportToBuffer({
+  snapshot,
+  renderer: htmlCanvas(),
+  settings: { codec: "avc" },
+  signal: aborter.signal,
+  onFrame: (_sample, index, total) => console.log(`${index + 1} / ${total}`),
+})
+```
 
 `areia render` freezes the prepared input and the built bundle into the replay
 directory `out/release.areia/` (a `render.json` manifest plus `bundle/`). The
-directory moves as a unit: `inspect` evaluates frames in plain Node from the
-frozen headless bundle without starting Chromium, and `replay` re-renders a
-single PNG or the full MP4 from the saved manifest without touching the source
-project.
+server render runs the same export pipeline as the viewer, in pinned headless
+Chromium 159: the frozen browser bundle exposes the export over a host protocol
+and Mediabunny muxes the encoded chunks into `<out>.partial`, renamed on success.
+`render` takes `--codec avc|vp9|av1` (default avc; vp9/av1 still write MP4) and
+records it in `render.json`; `replay` re-encodes with that recorded codec. The directory moves as a unit: `inspect` evaluates frames in plain Node
+from the frozen headless bundle without starting Chromium, and `replay`
+re-renders a single PNG or the full MP4 from the saved manifest without touching
+the source project.
 
 The `Areia Demo` font face in `release.css` loads
 `assets/DejaVuSans.ttf`; the redistribution license sits next to the font at
 `assets/DejaVu-LICENSE`.
 
-### `render.json` v3 fields
+### `render.json` v4 fields
 
 ```ts
 {
-  version: 3,
+  version: 4,
   timeline: { name, width, height, frameRate, duration },
   input: { params, prepared },   // frozen JSON: params plus one entry per prepare lookup
   checksums: string[],          // one sample hash per frame, from the frozen headless bundle
   entries: { html: "bundle/index.html", js: "bundle/headless.mjs" },
   files: [{ path, sha256 }],    // sorted, relative to the .areia dir
-  renderer: { areia, playwright, chromium, capture: { ... } },
-  encoding: { ffmpeg, codec: "libx264", pixelFormat: "yuv420p", frameRate, width, height, frames },
+  renderer: { areia, playwright, chromium, id: "html-canvas", capture: { locale, timezone, deviceScaleFactor } },
+  encoding: { encoder: "webcodecs", codec: "avc", bitrate, container: "mp4", frameRate, width, height, frames },
 }
 ```
+
+`verify` requires `version: 4`. There is no `ffmpeg` field anywhere.
+
+### The export ports
+
+`areia/export` runs in any JS env with WebCodecs (browser, headless Chromium).
+`Video.render(snapshot, i)` produces `{ node, sample }`; a `Renderer` opens one
+`RenderSurface` per frame size; each `surface.draw(node, sample)` resolves a
+`RenderedFrame` once every pixel of that frame is final; a `VideoSink` (built by
+`mediabunnySink`) consumes frames in order and `finish()`es the file. Frames are
+rendered strictly in order with timestamps `i / frameRate`, the surface is always
+disposed, and failures are typed: `ExportAborted` (cancelled via `signal`),
+`ExportUnsupported` (no WebCodecs, or the codec is unsupported at this size —
+never a silent fallback), `RenderFailed` (a renderer throw, naming the frame).
+`renderStill` renders one frame to PNG bytes.
+
+### Adding a renderer
+
+A renderer is one module implementing two interfaces — for example a future
+CanvasKit (Skia WASM) renderer, which works in Node as well as every browser
+and would encode via `@mediabunny/server` in a future Node host:
+
+```ts
+import type { FrameSize, RenderedFrame, Renderer, RenderSurface } from "areia/export"
+
+export function canvaskit(): Renderer {
+  return {
+    id: "canvaskit",
+    async open(size: FrameSize): Promise<RenderSurface> {
+      // create one SkSurface at size.width x size.height
+      return {
+        async draw(node, sample): Promise<RenderedFrame> {
+          // paint the view node, read back pixels
+          const data = new Uint8Array(size.width * size.height * 4)
+          return { kind: "rgba", data, width: size.width, height: size.height }
+        },
+        dispose(): void {
+          // free the surface
+        },
+      }
+    },
+  }
+```
+
+`{ kind: "rgba" }` frames are encoded without a canvas; nothing in the export
+loop, the sink, the host, the manifest or the CLI changes to adopt it.
 
 The entry file must end in `.timeline.tsx` or `.timeline.ts` and default-export a
 timeline. The manifest id is the sha256 of the exact `render.json` bytes.

@@ -9,6 +9,8 @@ export default defineConfig({
     "render/index": "src/render/index.ts",
     "alchemy/index": "src/alchemy/index.ts",
     "testing/index": "src/testing/index.ts",
+    "export/index": "src/export/index.ts",
+    "renderer/html-canvas": "src/renderer/html-canvas.ts",
     cli: "src/cli.ts",
   },
   dts: { tsconfig: "./tsconfig.lib.json" },
@@ -24,6 +26,7 @@ export default defineConfig({
     "@stylexjs/stylex",
     "@stylexjs/unplugin",
     "playwright",
+    "mediabunny",
     "vite",
   ],
 });
